@@ -355,4 +355,116 @@ describe('Payroll Engine HTTP API (/api/v1)', () => {
       },
     ]);
   });
+
+  it('POST /api/v1/payruns/batch returns 400 RFC 7807 Problem Details for empty or oversized (>100) batches', async () => {
+    const emptyRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/payruns/batch',
+      payload: { items: [] },
+    });
+    expect(emptyRes.statusCode).toBe(400);
+    expect(emptyRes.headers['content-type']).toContain('application/problem+json');
+    expect(emptyRes.json().status).toBe(400);
+
+    const oversizedItems = Array.from({ length: 101 }, (_, i) => ({
+      employeeId: `emp-${i}`,
+    }));
+    const oversizedRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/payruns/batch',
+      payload: { items: oversizedItems },
+    });
+    expect(oversizedRes.statusCode).toBe(400);
+    expect(oversizedRes.headers['content-type']).toContain('application/problem+json');
+    expect(oversizedRes.json().status).toBe(400);
+  });
+
+  it('POST /api/v1/payruns/diff handles no-op diffs and returns 400/422 RFC 7807 errors on invalid payloads', async () => {
+    const validPayload = {
+      timecardId: 'tc-diff-noop',
+      employeeId: 'emp-diff-2',
+      payPeriod: { startDate: '2026-07-06', endDate: '2026-07-12' },
+      timezone: 'America/New_York',
+      baseRateMinor: 2000,
+      jurisdictionCode: 'US-FLSA',
+      entries: [
+        {
+          id: 'mon',
+          startUtc: '2026-07-06T13:00:00Z',
+          endUtc: '2026-07-06T21:00:00Z',
+          kind: 'WORKED',
+        },
+      ],
+    };
+
+    const noopRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/payruns/diff',
+      payload: {
+        previousPayload: validPayload,
+        updatedPayload: validPayload,
+      },
+    });
+    expect(noopRes.statusCode).toBe(200);
+    expect(noopRes.json().hasChanges).toBe(false);
+    expect(noopRes.json().grossPayDeltaMinor).toBe(0);
+    expect(noopRes.json().bucketDeltas).toEqual([]);
+
+    const badSchemaRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/payruns/diff',
+      payload: {
+        previousPayload: validPayload,
+        updatedPayload: { ...validPayload, baseRateMinor: -100 },
+      },
+    });
+    expect(badSchemaRes.statusCode).toBe(400);
+    expect(badSchemaRes.headers['content-type']).toContain('application/problem+json');
+
+    const badDomainRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/payruns/diff',
+      payload: {
+        previousPayload: validPayload,
+        updatedPayload: { ...validPayload, jurisdictionCode: 'US-UNKNOWN' },
+      },
+    });
+    expect(badDomainRes.statusCode).toBe(422);
+    expect(badDomainRes.headers['content-type']).toContain('application/problem+json');
+    expect(badDomainRes.json().detail).toContain('Unsupported jurisdictionCode');
+  });
+
+  it('POST /api/v1/payruns/calculate emits HOLIDAY_CREDIT_OFFSET ledger entry in OFFSET_WEEKLY_OT mode', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/payruns/calculate',
+      payload: {
+        employeeId: 'emp-hol-http',
+        payPeriod: { startDate: '2026-07-06', endDate: '2026-07-12' },
+        timezone: 'America/New_York',
+        baseRateMinor: 2000,
+        jurisdictionCode: 'US-FLSA',
+        holiday: {
+          holidayDates: ['2026-07-06'],
+          workedHolidayMultiplier: '2.0',
+          creditMode: 'OFFSET_WEEKLY_OT',
+        },
+        entries: [
+          { id: 'mon', startUtc: '2026-07-06T13:00:00Z', endUtc: '2026-07-06T21:00:00Z', kind: 'WORKED' },
+          { id: 'tue', startUtc: '2026-07-07T13:00:00Z', endUtc: '2026-07-07T21:00:00Z', kind: 'WORKED' },
+          { id: 'wed', startUtc: '2026-07-08T13:00:00Z', endUtc: '2026-07-08T21:00:00Z', kind: 'WORKED' },
+          { id: 'thu', startUtc: '2026-07-09T13:00:00Z', endUtc: '2026-07-09T21:00:00Z', kind: 'WORKED' },
+          { id: 'fri', startUtc: '2026-07-10T13:00:00Z', endUtc: '2026-07-10T21:00:00Z', kind: 'WORKED' },
+          { id: 'sat', startUtc: '2026-07-11T13:00:00Z', endUtc: '2026-07-11T21:00:00Z', kind: 'WORKED' },
+        ],
+      },
+    });
+
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    // 8h @ 2.0x ($320) + 32h @ 1.0x ($640) + 8h @ 1.5x ($240) - $80 credit = $1120.00
+    expect(body.grossPay.minorUnits).toBe(112000);
+    expect(body.ledger.totalCreditsAppliedMinor).toBe(-8000);
+    expect(body.totalsByCategory['HOLIDAY_CREDIT_OFFSET'].amountMinor).toBe(-8000);
+  });
 });

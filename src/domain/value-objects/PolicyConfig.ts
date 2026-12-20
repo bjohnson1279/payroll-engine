@@ -34,6 +34,17 @@ export interface AlternativeWorkweekConfig {
   readonly dailyDoubleTimeThresholdMinutes?: number;
   /** Scheduled workdays per workweek (e.g., 4 for 4/10). */
   readonly scheduledWorkdaysPerWeek?: number;
+  /**
+   * Optional explicit ISO weekdays (1=Mon..7=Sun) designated as scheduled workdays.
+   * When omitted, the first `scheduledWorkdaysPerWeek` distinct worked dates in a workweek
+   * are treated as scheduled and any additional worked dates are treated as unscheduled.
+   */
+  readonly scheduledDaysOfWeek?: readonly number[];
+  /**
+   * Optional overtime tiers applied on unscheduled workdays (e.g., CA IWC Wage Orders:
+   * 1.5x for the first 8h and 2.0x after 8h on days worked outside the 4/10 schedule).
+   */
+  readonly unscheduledDayTiers?: readonly OvertimeTier[];
   readonly ruleId: string;
   readonly description?: string;
 }

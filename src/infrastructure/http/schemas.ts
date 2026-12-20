@@ -68,6 +68,8 @@ export const AlternativeWorkweekSchema = z.object({
   dailyStraightTimeLimitMinutes: z.number().int().positive(),
   dailyDoubleTimeThresholdMinutes: z.number().int().positive().optional(),
   scheduledWorkdaysPerWeek: z.number().int().min(1).max(7).optional(),
+  scheduledDaysOfWeek: z.array(z.number().int().min(1).max(7)).min(1).max(7).optional(),
+  unscheduledDayTiers: z.array(OvertimeTierSchema).min(1).optional(),
   ruleId: z.string().min(1),
   description: z.string().optional(),
 });

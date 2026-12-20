@@ -146,17 +146,21 @@ export class OvertimeClassifier {
       });
     }
 
-    // 4. Determine 7th consecutive workday dates per workweek (if configured)
+    // 4. Determine 7th consecutive workday dates and unscheduled alternative-workweek dates per workweek
     const consecutiveDayTargets = this.resolveConsecutiveDayTargets(
       segments,
       policy,
       auditEntries,
     );
+    const unscheduledAltDayTargets = dailyOvertimeSuppressed
+      ? new Set<string>()
+      : this.resolveUnscheduledAltWorkweekDates(segments, policy, auditEntries);
 
-    // 5. Classify daily / 7th-day / non-worked segments
+    // 5. Classify daily / 7th-day / unscheduled-alt-day / non-worked segments
     const dailyClassified: ClassifiedSlice[] = [];
     const windowAccumulatedMinutes = new Map<string, number>();
     const seventhDayAccumulatedMinutes = new Map<string, number>();
+    const unscheduledAltAccumulatedMinutes = new Map<string, number>();
 
     for (const seg of segments) {
       if (seg.kind === 'UNWORKED_HOLIDAY') {
@@ -200,6 +204,20 @@ export class OvertimeClassifier {
         const slices = this.applyTiersToSegment(seg, prevMins, tiers);
         dailyClassified.push(...slices);
         seventhDayAccumulatedMinutes.set(dayKey, prevMins + seg.minutes);
+        continue;
+      }
+
+      if (
+        unscheduledAltDayTargets.has(dayKey) &&
+        jurisdiction.alternativeWorkweek?.unscheduledDayTiers?.length
+      ) {
+        const prevMins = unscheduledAltAccumulatedMinutes.get(dayKey) ?? 0;
+        const tiers = [...jurisdiction.alternativeWorkweek.unscheduledDayTiers].sort(
+          (a, b) => a.afterMinutes - b.afterMinutes,
+        );
+        const slices = this.applyTiersToSegment(seg, prevMins, tiers);
+        dailyClassified.push(...slices);
+        unscheduledAltAccumulatedMinutes.set(dayKey, prevMins + seg.minutes);
         continue;
       }
 
@@ -377,6 +395,72 @@ export class OvertimeClassifier {
           qualifyingDates,
           totalWeekMinutes,
           maxDailyMinutes,
+        },
+      });
+    }
+
+    return targets;
+  }
+
+  private resolveUnscheduledAltWorkweekDates(
+    segments: readonly SegmentedWorkItem[],
+    policy: PolicyConfig,
+    auditEntries: Omit<AuditEntry, 'sequence'>[],
+  ): Set<string> {
+    const targets = new Set<string>();
+    const alt = policy.jurisdiction.alternativeWorkweek;
+    if (!alt?.enabled || !alt.unscheduledDayTiers?.length) {
+      return targets;
+    }
+
+    const weekDates = new Map<string, Set<string>>();
+    for (const seg of segments) {
+      if (seg.kind !== 'WORKED' || seg.minutes <= 0) continue;
+      let dates = weekDates.get(seg.workweekKey);
+      if (!dates) {
+        dates = new Set<string>();
+        weekDates.set(seg.workweekKey, dates);
+      }
+      dates.add(seg.localDate);
+    }
+
+    const scheduledWeekdaySet = alt.scheduledDaysOfWeek
+      ? new Set(alt.scheduledDaysOfWeek)
+      : undefined;
+
+    for (const [workweekKey, dateSet] of weekDates.entries()) {
+      const sortedDates = [...dateSet].sort();
+      const unscheduledDates: string[] = [];
+
+      if (scheduledWeekdaySet) {
+        for (const date of sortedDates) {
+          const weekday = DateTime.fromISO(date).weekday;
+          if (!scheduledWeekdaySet.has(weekday)) {
+            unscheduledDates.push(date);
+          }
+        }
+      } else if (alt.scheduledWorkdaysPerWeek !== undefined) {
+        for (let i = alt.scheduledWorkdaysPerWeek; i < sortedDates.length; i++) {
+          unscheduledDates.push(sortedDates[i]!);
+        }
+      }
+
+      if (unscheduledDates.length === 0) continue;
+
+      for (const date of unscheduledDates) {
+        targets.add(`${workweekKey}::${date}`);
+      }
+
+      auditEntries.push({
+        ruleId: alt.ruleId,
+        category: 'POLICY_DECISION',
+        workweekKey,
+        localDate: unscheduledDates[0],
+        explanation: `Alternative workweek unscheduled-day overtime triggered for ${unscheduledDates.join(', ')}.`,
+        metadata: {
+          unscheduledDates,
+          scheduledWorkdaysPerWeek: alt.scheduledWorkdaysPerWeek,
+          scheduledDaysOfWeek: alt.scheduledDaysOfWeek,
         },
       });
     }

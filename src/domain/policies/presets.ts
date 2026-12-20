@@ -154,8 +154,23 @@ export const CA_4X10_ALTERNATIVE_WORKWEEK: AlternativeWorkweekConfig = {
   dailyStraightTimeLimitMinutes: 600, // 10h straight-time
   dailyDoubleTimeThresholdMinutes: 720, // > 12h double-time
   scheduledWorkdaysPerWeek: 4,
+  unscheduledDayTiers: [
+    {
+      afterMinutes: 0, // first 8h on unscheduled workday
+      multiplier: '1.5',
+      category: 'OVERTIME_DAILY',
+      ruleId: 'CA_ALT_WORKWEEK_UNSCHEDULED_DAY_OT_8H',
+    },
+    {
+      afterMinutes: 480, // > 8h on unscheduled workday
+      multiplier: '2.0',
+      category: 'DOUBLE_TIME_DAILY',
+      ruleId: 'CA_ALT_WORKWEEK_UNSCHEDULED_DAY_DT_OVER_8H',
+    },
+  ],
   ruleId: 'CA_ALT_WORKWEEK_4X10',
-  description: 'California approved 4/10 alternative workweek schedule (10h straight-time, >10h 1.5x, >12h 2.0x)',
+  description:
+    'California approved 4/10 alternative workweek schedule (10h straight-time, >10h 1.5x, >12h 2.0x; unscheduled days 1.5x first 8h, 2.0x after 8h)',
 };
 
 export const NV_4X10_ALTERNATIVE_WORKWEEK: AlternativeWorkweekConfig = {

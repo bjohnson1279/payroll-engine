@@ -205,4 +205,70 @@ describe('US-CA Overtime Rules (data-driven policy)', () => {
     // 10*20 + 2*30 + 1*40 = 200 + 60 + 40 = $300.00
     expect(stmt13h.grossPay.minorUnits).toBe(30000);
   });
+
+  it('enforces CA 4/10 unscheduled workday overtime (1.5x first 8h, 2.0x after 8h) on a 5th worked day', () => {
+    const altPolicy = createPolicyConfig({
+      jurisdiction: withAlternativeWorkweek(US_CA_JURISDICTION, CA_4X10_ALTERNATIVE_WORKWEEK),
+      workweek: { startDayOfWeek: 1, startHourLocal: 0, timezone: 'America/Los_Angeles' },
+    });
+
+    // Mon-Thu: 4x10h scheduled (40h REG), Fri (5th unscheduled day): 10h -> 8h @ 1.5x + 2h @ 2.0x
+    const tc5thDay = Timecard.create({
+      id: 'tc-ca-4x10-5th-day',
+      employeeId: 'emp-ca-7',
+      hourlyRate: Money.fromMinorUnits(2000, 'USD'),
+      intervals: [
+        makeLocalPdtInterval('mon', '2026-07-06', 7, 10),
+        makeLocalPdtInterval('tue', '2026-07-07', 7, 10),
+        makeLocalPdtInterval('wed', '2026-07-08', 7, 10),
+        makeLocalPdtInterval('thu', '2026-07-09', 7, 10),
+        makeLocalPdtInterval('fri', '2026-07-10', 7, 10),
+      ],
+    });
+
+    const stmt = engine.calculate(tc5thDay, altPolicy);
+    expect(stmt.totalsByCategory['REGULAR']?.minutes).toBe(2400); // 40h
+    expect(stmt.totalsByCategory['OVERTIME_DAILY']?.minutes).toBe(480); // 8h @ 1.5x
+    expect(stmt.totalsByCategory['DOUBLE_TIME_DAILY']?.minutes).toBe(120); // 2h @ 2.0x
+    expect(stmt.totalsByCategory['OVERTIME_WEEKLY']).toBeUndefined(); // no pyramiding
+    // 40*20 + 8*30 + 2*40 = 800 + 240 + 80 = $1120.00
+    expect(stmt.grossPay.minorUnits).toBe(112000);
+    expect(
+      stmt.auditTrail.some((e) => e.ruleId === 'CA_ALT_WORKWEEK_UNSCHEDULED_DAY_OT_8H'),
+    ).toBe(true);
+    expect(
+      stmt.auditTrail.some((e) => e.ruleId === 'CA_ALT_WORKWEEK_UNSCHEDULED_DAY_DT_OVER_8H'),
+    ).toBe(true);
+  });
+
+  it('enforces CA 4/10 unscheduled workday overtime using explicit scheduledDaysOfWeek even under 40h/week', () => {
+    const explicitSchedulePolicy = createPolicyConfig({
+      jurisdiction: withAlternativeWorkweek(US_CA_JURISDICTION, {
+        ...CA_4X10_ALTERNATIVE_WORKWEEK,
+        scheduledDaysOfWeek: [1, 2, 3, 4], // Mon-Thu scheduled
+      }),
+      workweek: { startDayOfWeek: 1, startHourLocal: 0, timezone: 'America/Los_Angeles' },
+    });
+
+    // Mon-Wed: 3x10h (30h REG), Thu off, Fri (unscheduled weekday 5): 9h -> 8h @ 1.5x + 1h @ 2.0x
+    const tc = Timecard.create({
+      id: 'tc-ca-4x10-explicit-days',
+      employeeId: 'emp-ca-8',
+      hourlyRate: Money.fromMinorUnits(2000, 'USD'),
+      intervals: [
+        makeLocalPdtInterval('mon', '2026-07-06', 7, 10),
+        makeLocalPdtInterval('tue', '2026-07-07', 7, 10),
+        makeLocalPdtInterval('wed', '2026-07-08', 7, 10),
+        makeLocalPdtInterval('fri', '2026-07-10', 7, 9),
+      ],
+    });
+
+    const stmt = engine.calculate(tc, explicitSchedulePolicy);
+    expect(stmt.totalsByCategory['REGULAR']?.minutes).toBe(1800); // 30h
+    expect(stmt.totalsByCategory['OVERTIME_DAILY']?.minutes).toBe(480); // 8h @ 1.5x
+    expect(stmt.totalsByCategory['DOUBLE_TIME_DAILY']?.minutes).toBe(60); // 1h @ 2.0x
+    expect(stmt.totalsByCategory['OVERTIME_WEEKLY']).toBeUndefined();
+    // 30*20 + 8*30 + 1*40 = 600 + 240 + 40 = $880.00
+    expect(stmt.grossPay.minorUnits).toBe(88000);
+  });
 });

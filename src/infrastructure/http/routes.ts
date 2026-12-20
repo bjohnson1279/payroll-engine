@@ -96,6 +96,26 @@ export function registerV1Routes(
   );
 
   typedApp.post(
+    '/payruns/preview',
+    {
+      schema: {
+        tags: ['Payruns'],
+        summary: 'Stateless payrun preview returning itemized PayLines, PayLedger, and AuditEntry trail',
+        body: CalculatePayrunRequestSchema,
+        response: {
+          200: PayrunCalculationResponseSchema,
+          400: ProblemDetailsSchema,
+          422: ProblemDetailsSchema,
+        },
+      },
+    },
+    async (request) => {
+      const result = useCase.execute(request.body as CalculatePayrunInput);
+      return toMutablePayrunResponse(result);
+    },
+  );
+
+  typedApp.post(
     '/payruns/batch',
     {
       schema: {
@@ -240,6 +260,7 @@ export function registerV1Routes(
       return {
         ...diff,
         bucketDeltas: [...diff.bucketDeltas],
+        policyDecisionDiff: [...diff.policyDecisionDiff],
       };
     },
   );

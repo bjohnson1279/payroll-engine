@@ -113,6 +113,8 @@ export const HolidayPolicySchema = z.object({
   workedHolidayMultiplier: z.string().regex(DECIMAL_STRING_REGEX).optional(),
   creditMode: HolidayCreditModeSchema.optional(),
   creditTowardOvertime: z.boolean().optional(),
+  creditAgainstDailyOvertime: z.boolean().optional(),
+  creditAgainstSeventhDayOvertime: z.boolean().optional(),
 });
 
 export const CalculatePayrunRequestSchema = z
@@ -278,6 +280,15 @@ export const BucketDeltaSchema = z.object({
   deltaAmountMinor: z.number().int(),
 });
 
+export const PolicyDecisionDiffEntrySchema = z.object({
+  change: z.enum(['ADDED', 'REMOVED', 'CHANGED']),
+  ruleId: z.string(),
+  workweekKey: z.string().optional(),
+  localDate: z.string().optional(),
+  beforeExplanation: z.string().optional(),
+  afterExplanation: z.string().optional(),
+});
+
 export const DiffPayrunResponseSchema = z.object({
   beforeStatementId: z.string(),
   afterStatementId: z.string(),
@@ -289,6 +300,7 @@ export const DiffPayrunResponseSchema = z.object({
   workedMinutesDelta: z.number(),
   workedHoursDelta: z.number(),
   bucketDeltas: z.array(BucketDeltaSchema),
+  policyDecisionDiff: z.array(PolicyDecisionDiffEntrySchema),
   beforeGrossPay: MoneyJSONSchema,
   afterGrossPay: MoneyJSONSchema,
 });

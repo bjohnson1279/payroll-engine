@@ -1,0 +1,51 @@
+{
+  "name": "ca-8h-12h-7th-day",
+  "description": "US-CA: 14h shift (8h REG, 4h daily OT 1.5x, 2h daily DT 2.0x) plus 7th consecutive workday (8h 7th-day OT 1.5x, 2h 7th-day DT 2.0x) without pyramiding weekly OT",
+  "input": {
+    "timecardId": "tc-fixture-ca-1",
+    "employeeId": "emp-fixture-ca-1",
+    "payPeriod": {
+      "startDate": "2026-07-06",
+      "endDate": "2026-07-12"
+    },
+    "timezone": "America/Los_Angeles",
+    "currency": "USD",
+    "roundingMode": "HALF_EVEN",
+    "baseRateMinor": 2000,
+    "jurisdictionCode": "US-CA",
+    "workweek": {
+      "startDayOfWeek": 1,
+      "startHourLocal": 0,
+      "timezone": "America/Los_Angeles"
+    },
+    "entries": [
+      { "id": "mon-14h", "startUtc": "2026-07-06T15:00:00Z", "endUtc": "2026-07-07T05:00:00Z", "kind": "WORKED" },
+      { "id": "tue-8h",  "startUtc": "2026-07-07T15:00:00Z", "endUtc": "2026-07-07T23:00:00Z", "kind": "WORKED" },
+      { "id": "wed-8h",  "startUtc": "2026-07-08T15:00:00Z", "endUtc": "2026-07-08T23:00:00Z", "kind": "WORKED" },
+      { "id": "thu-8h",  "startUtc": "2026-07-09T15:00:00Z", "endUtc": "2026-07-09T23:00:00Z", "kind": "WORKED" },
+      { "id": "fri-8h",  "startUtc": "2026-07-10T15:00:00Z", "endUtc": "2026-07-10T23:00:00Z", "kind": "WORKED" },
+      { "id": "sat-8h",  "startUtc": "2026-07-11T15:00:00Z", "endUtc": "2026-07-11T23:00:00Z", "kind": "WORKED" },
+      { "id": "sun-10h", "startUtc": "2026-07-12T15:00:00Z", "endUtc": "2026-07-13T01:00:00Z", "kind": "WORKED" }
+    ]
+  },
+  "expected": {
+    "grossPayMinor": 156000,
+    "totalWorkedMinutes": 3840,
+    "totalUnworkedHolidayMinutes": 0,
+    "totalsByCategory": {
+      "REGULAR": { "minutes": 2400, "amountMinor": 80000 },
+      "OVERTIME_DAILY": { "minutes": 240, "amountMinor": 12000 },
+      "DOUBLE_TIME_DAILY": { "minutes": 120, "amountMinor": 8000 },
+      "OVERTIME_WEEKLY": { "minutes": 480, "amountMinor": 24000 },
+      "OVERTIME_7TH_DAY": { "minutes": 480, "amountMinor": 24000 },
+      "DOUBLE_TIME_7TH_DAY": { "minutes": 120, "amountMinor": 8000 }
+    },
+    "requiredRuleIds": [
+      "CA_DAILY_OT_8H",
+      "CA_DAILY_DT_12H",
+      "CA_WEEKLY_OT_40H",
+      "CA_7TH_DAY_OT_FIRST_8H",
+      "CA_7TH_DAY_DT_OVER_8H"
+    ]
+  }
+}

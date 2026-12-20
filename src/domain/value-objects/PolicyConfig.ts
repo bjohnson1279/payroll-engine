@@ -114,6 +114,16 @@ export interface HolidayPolicyConfig {
    * `OFFSET_WEEKLY_OT` and `false` enforces `STACK`.
    */
   readonly creditTowardOvertime?: boolean;
+  /**
+   * Under OFFSET_WEEKLY_OT mode, allow qualifying worked-holiday premiums to credit
+   * against OVERTIME_DAILY / DOUBLE_TIME_DAILY in the same workweek (default: false).
+   */
+  readonly creditAgainstDailyOvertime?: boolean;
+  /**
+   * Under OFFSET_WEEKLY_OT mode, allow qualifying worked-holiday premiums to credit
+   * against OVERTIME_7TH_DAY / DOUBLE_TIME_7TH_DAY in the same workweek (default: false).
+   */
+  readonly creditAgainstSeventhDayOvertime?: boolean;
 }
 
 export interface PolicyConfig {

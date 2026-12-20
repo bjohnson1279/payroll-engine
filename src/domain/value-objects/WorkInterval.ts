@@ -23,6 +23,7 @@ export interface LocalDaySegment {
 }
 
 const VALID_KINDS = new Set<WorkIntervalKind>(['WORKED', 'UNWORKED_HOLIDAY', 'PTO']);
+const EXPLICIT_TZ_OFFSET_REGEX = /(?:[Zz]|[+-]\d{2}:?\d{2})$/;
 
 export class WorkInterval {
   public readonly id: string;
@@ -61,6 +62,17 @@ export class WorkInterval {
     ) {
       throw new DomainValidationError(
         `WorkInterval hourlyRateMinor must be a non-negative safe integer, received: ${props.hourlyRateMinor}`,
+      );
+    }
+
+    if (!EXPLICIT_TZ_OFFSET_REGEX.test(props.startUtc.trim())) {
+      throw new DomainValidationError(
+        `WorkInterval startUtc must include an explicit UTC designator (Z) or numeric offset (±HH:MM): "${props.startUtc}"`,
+      );
+    }
+    if (!EXPLICIT_TZ_OFFSET_REGEX.test(props.endUtc.trim())) {
+      throw new DomainValidationError(
+        `WorkInterval endUtc must include an explicit UTC designator (Z) or numeric offset (±HH:MM): "${props.endUtc}"`,
       );
     }
 

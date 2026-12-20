@@ -520,4 +520,71 @@ describe('Payroll Engine HTTP API (/api/v1)', () => {
     expect(badRateRes.statusCode).toBe(422);
     expect(badRateRes.json().detail).toContain('Unknown rateCode');
   });
+
+  it('POST /api/v1/payruns/calculate returns 422 Problem Details for offset-less local wall-clock timestamps', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/payruns/calculate',
+      payload: {
+        employeeId: 'emp-no-offset',
+        payPeriod: { startDate: '2026-12-01', endDate: '2026-12-07' },
+        timezone: 'America/Los_Angeles',
+        baseRateMinor: 2000,
+        jurisdictionCode: 'US-FLSA',
+        entries: [
+          {
+            id: 'shift-1',
+            startUtc: '2026-12-01T09:00:00',
+            endUtc: '2026-12-01T17:00:00Z',
+            kind: 'WORKED',
+          },
+        ],
+      },
+    });
+
+    expect(res.statusCode).toBe(422);
+    expect(res.headers['content-type']).toContain('application/problem+json');
+    expect(res.json().detail).toContain('explicit UTC designator');
+  });
+
+  it('POST /api/v1/payruns/diff returns policyDecisionDiff when policies differ and empty array when policies match', async () => {
+    const basePayload = {
+      timecardId: 'tc-pdiff-http',
+      employeeId: 'emp-pdiff',
+      payPeriod: { startDate: '2026-07-06', endDate: '2026-07-12' },
+      timezone: 'America/Los_Angeles',
+      baseRateMinor: 1600,
+      jurisdictionCode: 'US-CA',
+      entries: [
+        {
+          id: 'mon',
+          startUtc: '2026-07-06T15:00:00Z',
+          endUtc: '2026-07-07T01:00:00Z',
+          kind: 'WORKED',
+        },
+      ],
+    };
+
+    const sameRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/payruns/diff',
+      payload: { previousPayload: basePayload, updatedPayload: basePayload },
+    });
+    expect(sameRes.statusCode).toBe(200);
+    expect(sameRes.json().policyDecisionDiff).toEqual([]);
+
+    const diffJurisRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/payruns/diff',
+      payload: {
+        previousPayload: basePayload,
+        updatedPayload: { ...basePayload, jurisdictionCode: 'US-NV' },
+      },
+    });
+    expect(diffJurisRes.statusCode).toBe(200);
+    const diffBody = diffJurisRes.json();
+    expect(diffBody.policyDecisionDiff).toHaveLength(1);
+    expect(diffBody.policyDecisionDiff[0].change).toBe('ADDED');
+    expect(diffBody.policyDecisionDiff[0].ruleId).toBe('NV_WAGE_THRESHOLD_1_5X_MIN_WAGE');
+  });
 });

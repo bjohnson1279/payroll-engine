@@ -8,6 +8,7 @@ import type {
   PayLine,
   PayStatement,
   PayStatementDiff,
+  PolicyDecisionDiffEntry,
 } from '../entities/PayStatement.js';
 import type { Timecard } from '../entities/Timecard.js';
 import type { AuditEntry } from '../value-objects/AuditEntry.js';
@@ -467,6 +468,61 @@ export class PayrollEngine {
     const grossPayDeltaMinor = after.grossPay.minorUnits - before.grossPay.minorUnits;
     const workedMinutesDelta = after.totalWorkedMinutes - before.totalWorkedMinutes;
 
+    // Compare POLICY_DECISION audit entries between before and after statements
+    const decisionKey = (e: AuditEntry): string =>
+      `${e.ruleId}|${e.workweekKey ?? ''}|${e.localDate ?? ''}`;
+
+    const beforeDecisions = new Map<string, AuditEntry>();
+    for (const entry of before.auditTrail) {
+      if (entry.category === 'POLICY_DECISION') {
+        beforeDecisions.set(decisionKey(entry), entry);
+      }
+    }
+
+    const afterDecisions = new Map<string, AuditEntry>();
+    for (const entry of after.auditTrail) {
+      if (entry.category === 'POLICY_DECISION') {
+        afterDecisions.set(decisionKey(entry), entry);
+      }
+    }
+
+    const allDecisionKeys = new Set<string>([
+      ...beforeDecisions.keys(),
+      ...afterDecisions.keys(),
+    ]);
+    const policyDecisionDiff: PolicyDecisionDiffEntry[] = [];
+
+    for (const key of [...allDecisionKeys].sort()) {
+      const b = beforeDecisions.get(key);
+      const a = afterDecisions.get(key);
+      if (!b && a) {
+        policyDecisionDiff.push({
+          change: 'ADDED',
+          ruleId: a.ruleId,
+          workweekKey: a.workweekKey,
+          localDate: a.localDate,
+          afterExplanation: a.explanation,
+        });
+      } else if (b && !a) {
+        policyDecisionDiff.push({
+          change: 'REMOVED',
+          ruleId: b.ruleId,
+          workweekKey: b.workweekKey,
+          localDate: b.localDate,
+          beforeExplanation: b.explanation,
+        });
+      } else if (b && a && b.explanation !== a.explanation) {
+        policyDecisionDiff.push({
+          change: 'CHANGED',
+          ruleId: a.ruleId,
+          workweekKey: a.workweekKey,
+          localDate: a.localDate,
+          beforeExplanation: b.explanation,
+          afterExplanation: a.explanation,
+        });
+      }
+    }
+
     return {
       beforeStatementId: before.statementId,
       afterStatementId: after.statementId,
@@ -478,12 +534,14 @@ export class PayrollEngine {
       categoryDeltas,
       addedLines,
       removedLines,
+      policyDecisionDiff,
       hasChanges:
         grossPayDeltaMinor !== 0 ||
         workedMinutesDelta !== 0 ||
         categoryDeltas.length > 0 ||
         addedLines.length > 0 ||
-        removedLines.length > 0,
+        removedLines.length > 0 ||
+        policyDecisionDiff.length > 0,
     };
   }
 }

@@ -14,6 +14,7 @@ import {
   type MoneyJSON,
   type PayLedger,
   type PayStatement,
+  type PolicyDecisionDiffEntry,
   type RoundingMode,
   type StateLocalOverrideHooks,
   type WorkIntervalKind,
@@ -142,6 +143,7 @@ export interface PayrunDiffOutput {
   readonly workedMinutesDelta: number;
   readonly workedHoursDelta: number;
   readonly bucketDeltas: readonly BucketDeltaOutput[];
+  readonly policyDecisionDiff: readonly PolicyDecisionDiffEntry[];
   readonly beforeGrossPay: MoneyJSON;
   readonly afterGrossPay: MoneyJSON;
 }
@@ -407,6 +409,7 @@ export class CalculatePayrunUseCase {
         ...d,
         deltaHours: Number((d.deltaMinutes / 60).toFixed(4)),
       })),
+      policyDecisionDiff: diff.policyDecisionDiff,
       beforeGrossPay: beforeStmt.grossPay.toJSON(),
       afterGrossPay: afterStmt.grossPay.toJSON(),
     };

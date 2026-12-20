@@ -2,7 +2,17 @@
 
 Deterministic, auditable hourly payroll and overtime calculation engine built with TypeScript, Domain-Driven Design (DDD), Fastify, Zod, and OpenAPI/Swagger.
 
-> **Disclaimer:** See [COMPLIANCE_NOTES.md](./COMPLIANCE_NOTES.md). The jurisdiction rule presets in this repository are configurable engineering models, not legal or tax advice.
+> **Legal Disclaimer:** The jurisdiction rule presets (`US-FLSA`, `US-CA`, `US-NV`, `US-AK`, `US-CO`, `PR`) and holiday policies in this repository are **illustrative, configurable engineering models** and do **not** constitute legal, tax, or payroll compliance advice. Always verify policy configurations with qualified counsel before production use. See [COMPLIANCE_NOTES.md](./COMPLIANCE_NOTES.md) for details.
+
+## Rounding & Crediting Invariants
+
+- **Money & Rounding:** Monetary values are represented in integer minor units (e.g., USD cents) using `Money` backed by `decimal.js` for exact intermediate arithmetic (`rate * minutes / 60 * multiplier`), with explicit per-line rounding (`HALF_EVEN` default or `HALF_UP`).
+- **Timestamps & Timezones:** All intervals are stored in UTC ISO-8601 with explicit IANA timezones (`luxon`), handling local midnight splits and DST transitions deterministically.
+- **No Pyramiding:** Hours already classified as daily OT, double-time, or 7th-day OT do not double-count into weekly >40h overtime.
+- **Holiday Policies:**
+  - Unworked holiday pay (`UNWORKED_HOLIDAY`) is excluded from overtime hour thresholds and regular-rate OT base by default (configurable).
+  - Worked holiday premiums support explicit `NON_PYRAMIDING`, `OFFSET_WEEKLY_OT` (FLSA §7(e)(6)/§7(h) style negative `HOLIDAY_CREDIT_OFFSET` line capped at weekly OT premium owed), and `STACK` modes.
+- **Determinism & Auditability:** Recalculating the same inputs (regardless of entry ordering) produces byte-for-byte identical `PayStatement`s, and every pay line links to an `AuditEntry` explaining the rule, hours, multiplier, and credit/rounding decision.
 
 ## Architecture
 
@@ -11,8 +21,8 @@ Deterministic, auditable hourly payroll and overtime calculation engine built wi
   - Entities: `Timecard`, `PayStatement`, `PayLedger`, `PayStatementDiff`
   - Services: `WorkdaySegmenter`, `OvertimeClassifier`, `HolidayCreditResolver`, `PayrollEngine`
   - Jurisdiction Presets: `US-FLSA`, `US-CA`, `US-NV`, `US-AK`, `US-CO`, `PR`, plus 4/10 alternative workweek and employer coverage overrides
-- **`src/application/`** — Use-case orchestration (`CalculatePayrunUseCase`)
-- **`src/infrastructure/http/`** — Stateless Fastify HTTP API, Zod schemas (single source of truth for validation & OpenAPI 3.1), RFC 7807 error handler, and Swagger UI
+- **`src/application/`** — Use-case orchestration (`CalculatePayrunUseCase`) and Zod input/output schemas (`schemas.ts`)
+- **`src/infrastructure/`** — JSON `FixtureLoader`, CLI runner (`cli.ts`), and stateless Fastify HTTP API (`http/`) with OpenAPI 3.1/Swagger UI and RFC 7807 error handling
 
 ## Quick Start
 
@@ -21,6 +31,7 @@ npm install
 npm test
 npm run typecheck
 npm run build
+npm run cli -- fixtures/ca-8h-12h-7th-day.json --summary
 npm run server
 ```
 
@@ -45,10 +56,10 @@ curl -s http://localhost:3000/api/v1/health | jq
 curl -s http://localhost:3000/api/v1/rules | jq
 ```
 
-### 3. Calculate Single Payrun (`POST /api/v1/payruns/calculate`)
+### 3. Preview / Calculate Single Payrun (`POST /api/v1/payruns/preview` & `POST /api/v1/payruns/calculate`)
 
 ```bash
-curl -s -X POST http://localhost:3000/api/v1/payruns/calculate \
+curl -s -X POST http://localhost:3000/api/v1/payruns/preview \
   -H "Content-Type: application/json" \
   -H "X-Correlation-Id: demo-calc-001" \
   -d '{

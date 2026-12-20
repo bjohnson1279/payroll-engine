@@ -67,6 +67,15 @@ export interface CategoryDelta {
   readonly deltaAmountMinor: number;
 }
 
+export interface PolicyDecisionDiffEntry {
+  readonly change: 'ADDED' | 'REMOVED' | 'CHANGED';
+  readonly ruleId: string;
+  readonly workweekKey?: string;
+  readonly localDate?: string;
+  readonly beforeExplanation?: string;
+  readonly afterExplanation?: string;
+}
+
 export interface PayStatementDiff {
   readonly beforeStatementId: string;
   readonly afterStatementId: string;
@@ -78,5 +87,6 @@ export interface PayStatementDiff {
   readonly categoryDeltas: readonly CategoryDelta[];
   readonly addedLines: readonly PayLine[];
   readonly removedLines: readonly PayLine[];
+  readonly policyDecisionDiff: readonly PolicyDecisionDiffEntry[];
   readonly hasChanges: boolean;
 }

@@ -35,6 +35,21 @@ npm run cli -- fixtures/ca-8h-12h-7th-day.json --summary
 npm run server
 ```
 
+### Run with Docker
+
+```bash
+# Build and start with Docker Compose
+docker compose up --build
+
+# Or build and run directly
+docker build -t payroll-calc-engine .
+docker run --rm -p 3000:3000 payroll-calc-engine
+
+# Run the CLI against a bundled fixture inside the container
+docker run --rm payroll-calc-engine \
+  node dist/src/infrastructure/cli.js fixtures/ca-8h-12h-7th-day.json --summary
+```
+
 Once running (default `http://localhost:3000`):
 
 - **Interactive Swagger UI:** `http://localhost:3000/docs`

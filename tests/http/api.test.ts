@@ -71,6 +71,15 @@ describe('Payroll Engine HTTP API (/api/v1)', () => {
     expect(spec.paths['/api/v1/payruns/batch']).toBeDefined();
     expect(spec.paths['/api/v1/payruns/diff']).toBeDefined();
 
+    // Verify /batch OpenAPI spec documents full CalculatePayrunRequestSchema properties on items
+    const batchItemProps =
+      spec.paths['/api/v1/payruns/batch'].post.requestBody.content['application/json'].schema
+        .properties.items.items.properties;
+    expect(batchItemProps.employeeId).toBeDefined();
+    expect(batchItemProps.payPeriod).toBeDefined();
+    expect(batchItemProps.jurisdictionCode).toBeDefined();
+    expect(batchItemProps.entries).toBeDefined();
+
     const uiRes = await app.inject({ method: 'GET', url: '/docs/' });
     expect(uiRes.statusCode).toBe(200);
     expect(uiRes.body).toContain('swagger');

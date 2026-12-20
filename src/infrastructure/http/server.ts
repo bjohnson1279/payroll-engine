@@ -7,12 +7,14 @@ import {
   serializerCompiler,
   validatorCompiler,
 } from 'fastify-type-provider-zod';
+import { z } from 'zod';
 import {
   CalculatePayrunUseCase,
   ENGINE_VERSION,
 } from '../../application/CalculatePayrunUseCase.js';
 import { httpErrorHandler } from './errorHandler.js';
 import { registerV1Routes } from './routes.js';
+import { CalculatePayrunRequestSchema } from './schemas.js';
 
 export interface BuildServerOptions {
   readonly logger?: boolean;
@@ -57,7 +59,26 @@ export async function buildServer(
         { name: 'Payruns', description: 'Single, batch, and retroactive diff payrun evaluations' },
       ],
     },
-    transform: jsonSchemaTransform,
+    transform: (transformObject) => {
+      const transformed = jsonSchemaTransform(transformObject);
+      if (
+        transformed.url.endsWith('/payruns/batch') &&
+        transformed.schema?.body &&
+        typeof transformed.schema.body === 'object'
+      ) {
+        const body = transformed.schema.body as {
+          properties?: { items?: { items?: unknown } };
+        };
+        if (body.properties?.items) {
+          const itemSchema = z.toJSONSchema(CalculatePayrunRequestSchema, {
+            unrepresentable: 'any',
+          }) as Record<string, unknown>;
+          delete itemSchema['$schema'];
+          body.properties.items.items = itemSchema;
+        }
+      }
+      return transformed;
+    },
   });
 
   await app.register(fastifySwaggerUi, {

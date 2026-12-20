@@ -8,9 +8,11 @@ export interface AuditEntry {
   readonly workweekKey?: string;
   readonly localDate?: string;
   readonly minutes?: number;
+  readonly hours?: string;
   readonly rateMinor?: number;
   readonly multiplier?: string;
   readonly amountMinor?: number;
+  readonly creditAppliedMinor?: number;
   readonly explanation: string;
   readonly metadata?: Readonly<Record<string, unknown>>;
 }

@@ -1,7 +1,10 @@
 import type {
+  AlternativeWorkweekConfig,
   HolidayPolicyConfig,
   JurisdictionPolicy,
   PolicyConfig,
+  PolicyRuleSet,
+  StateLocalOverrideHooks,
   WorkweekConfig,
 } from '../value-objects/PolicyConfig.js';
 import type { RoundingMode } from '../types.js';
@@ -83,16 +86,155 @@ export const US_NV_JURISDICTION: JurisdictionPolicy = {
   weeklyOvertimeRuleId: 'NV_WEEKLY_OT_40H',
 };
 
+export const US_AK_JURISDICTION: JurisdictionPolicy = {
+  id: 'US-AK',
+  name: 'US Alaska Daily 8h & Weekly 40h Overtime (Illustrative)',
+  dailyWindowMode: 'CALENDAR_WORKDAY',
+  dailyOvertimeTiers: [
+    {
+      afterMinutes: 480, // > 8h/day
+      multiplier: '1.5',
+      category: 'OVERTIME_DAILY',
+      ruleId: 'AK_DAILY_OT_8H',
+    },
+  ],
+  weeklyOvertimeThresholdMinutes: 2400, // 40h
+  weeklyOvertimeMultiplier: '1.5',
+  weeklyOvertimeRuleId: 'AK_WEEKLY_OT_40H',
+};
+
+export const US_CO_JURISDICTION: JurisdictionPolicy = {
+  id: 'US-CO',
+  name: 'US Colorado COMPS Daily 12h & Weekly 40h Overtime (Illustrative)',
+  dailyWindowMode: 'CALENDAR_WORKDAY',
+  dailyOvertimeTiers: [
+    {
+      afterMinutes: 720, // > 12h/day
+      multiplier: '1.5',
+      category: 'OVERTIME_DAILY',
+      ruleId: 'CO_DAILY_OT_12H',
+    },
+  ],
+  weeklyOvertimeThresholdMinutes: 2400, // 40h
+  weeklyOvertimeMultiplier: '1.5',
+  weeklyOvertimeRuleId: 'CO_WEEKLY_OT_40H',
+};
+
+export const PR_JURISDICTION: JurisdictionPolicy = {
+  id: 'PR',
+  name: 'Puerto Rico Daily 8h, Weekly 40h & Rest-Day Overtime (Illustrative)',
+  dailyWindowMode: 'CALENDAR_WORKDAY',
+  dailyOvertimeTiers: [
+    {
+      afterMinutes: 480, // > 8h/day
+      multiplier: '1.5',
+      category: 'OVERTIME_DAILY',
+      ruleId: 'PR_DAILY_OT_8H',
+    },
+  ],
+  weeklyOvertimeThresholdMinutes: 2400, // 40h
+  weeklyOvertimeMultiplier: '1.5',
+  weeklyOvertimeRuleId: 'PR_WEEKLY_OT_40H',
+  consecutiveDayRule: {
+    consecutiveDayNumber: 7,
+    ruleId: 'PR_REST_DAY_7TH_CONSECUTIVE',
+    tiers: [
+      {
+        afterMinutes: 0,
+        multiplier: '1.5',
+        category: 'OVERTIME_7TH_DAY',
+        ruleId: 'PR_REST_DAY_OT_1_5X',
+      },
+    ],
+  },
+};
+
+export const CA_4X10_ALTERNATIVE_WORKWEEK: AlternativeWorkweekConfig = {
+  enabled: true,
+  dailyStraightTimeLimitMinutes: 600, // 10h straight-time
+  dailyDoubleTimeThresholdMinutes: 720, // > 12h double-time
+  scheduledWorkdaysPerWeek: 4,
+  ruleId: 'CA_ALT_WORKWEEK_4X10',
+  description: 'California approved 4/10 alternative workweek schedule (10h straight-time, >10h 1.5x, >12h 2.0x)',
+};
+
+export const NV_4X10_ALTERNATIVE_WORKWEEK: AlternativeWorkweekConfig = {
+  enabled: true,
+  dailyStraightTimeLimitMinutes: 600, // 10h straight-time under NRS 608.018(2)(b) mutual 4/10 agreement
+  scheduledWorkdaysPerWeek: 4,
+  ruleId: 'NV_ALT_WORKWEEK_4X10_AGREEMENT',
+  description: 'Nevada mutual 4/10 schedule agreement opting out of 8h daily OT up to 10h/day',
+};
+
 export const JURISDICTION_PRESETS: Readonly<Record<string, JurisdictionPolicy>> = {
   'US-FLSA': US_FLSA_JURISDICTION,
   'US-CA': US_CA_JURISDICTION,
   'US-NV': US_NV_JURISDICTION,
+  'US-AK': US_AK_JURISDICTION,
+  'US-CO': US_CO_JURISDICTION,
+  PR: PR_JURISDICTION,
 };
+
+export function applyJurisdictionOverrides(
+  base: JurisdictionPolicy,
+  overrides: StateLocalOverrideHooks,
+): JurisdictionPolicy {
+  const result: JurisdictionPolicy = {
+    ...base,
+    dailyWindowMode: overrides.dailyWindowMode ?? base.dailyWindowMode,
+    dailyOvertimeTiers: overrides.dailyOvertimeTiers ?? base.dailyOvertimeTiers,
+    dailyWageThreshold:
+      overrides.dailyWageThreshold === null
+        ? undefined
+        : (overrides.dailyWageThreshold ?? base.dailyWageThreshold),
+    weeklyOvertimeThresholdMinutes:
+      overrides.weeklyOvertimeThresholdMinutes ?? base.weeklyOvertimeThresholdMinutes,
+    weeklyOvertimeMultiplier:
+      overrides.weeklyOvertimeMultiplier ?? base.weeklyOvertimeMultiplier,
+    weeklyOvertimeRuleId: overrides.weeklyOvertimeRuleId ?? base.weeklyOvertimeRuleId,
+    consecutiveDayRule:
+      overrides.consecutiveDayRule === null
+        ? undefined
+        : (overrides.consecutiveDayRule ?? base.consecutiveDayRule),
+    alternativeWorkweek:
+      overrides.alternativeWorkweek === null
+        ? undefined
+        : (overrides.alternativeWorkweek ?? base.alternativeWorkweek),
+    employerCoverage:
+      overrides.employerCoverage === null
+        ? undefined
+        : (overrides.employerCoverage ?? base.employerCoverage),
+    appliedOverrides: [...(base.appliedOverrides ?? []), overrides.overrideId],
+  };
+  return result;
+}
+
+export function withAlternativeWorkweek(
+  base: JurisdictionPolicy,
+  config: AlternativeWorkweekConfig,
+): JurisdictionPolicy {
+  return applyJurisdictionOverrides(base, {
+    overrideId: config.ruleId,
+    description: config.description,
+    alternativeWorkweek: config,
+  });
+}
+
+export function withMidnightResetToggle(
+  base: JurisdictionPolicy,
+  useMidnightReset: boolean,
+): JurisdictionPolicy {
+  return applyJurisdictionOverrides(base, {
+    overrideId: useMidnightReset ? 'WORKDAY_MIDNIGHT_RESET_ENABLED' : 'WORKDAY_ROLLING_24H_ENABLED',
+    dailyWindowMode: useMidnightReset ? 'CALENDAR_WORKDAY' : 'ROLLING_24H',
+  });
+}
 
 export const DEFAULT_HOLIDAY_POLICY: HolidayPolicyConfig = {
   holidayDates: [],
   unworkedHolidayCountsTowardOvertime: false,
   unworkedHolidayIncludedInRegularRate: false,
+  ptoCountsTowardOvertime: false,
   workedHolidayMultiplier: '1.5',
   creditMode: 'NON_PYRAMIDING',
 };
@@ -109,9 +251,22 @@ export function createPolicyConfig(params: {
   holiday?: Partial<HolidayPolicyConfig>;
   roundingMode?: RoundingMode;
   currency?: string;
+  overrides?: StateLocalOverrideHooks;
 }): PolicyConfig {
+  const effectiveJurisdiction = params.overrides
+    ? applyJurisdictionOverrides(params.jurisdiction, params.overrides)
+    : params.jurisdiction;
+
+  let effectiveCreditMode = params.holiday?.creditMode ?? DEFAULT_HOLIDAY_POLICY.creditMode;
+  if (
+    params.holiday?.creditMode === undefined &&
+    params.holiday?.creditTowardOvertime !== undefined
+  ) {
+    effectiveCreditMode = params.holiday.creditTowardOvertime ? 'OFFSET_WEEKLY_OT' : 'STACK';
+  }
+
   return {
-    jurisdiction: params.jurisdiction,
+    jurisdiction: effectiveJurisdiction,
     workweek: {
       ...DEFAULT_WORKWEEK_CONFIG,
       ...params.workweek,
@@ -119,8 +274,12 @@ export function createPolicyConfig(params: {
     holiday: {
       ...DEFAULT_HOLIDAY_POLICY,
       ...params.holiday,
+      creditMode: effectiveCreditMode,
     },
     roundingMode: params.roundingMode ?? 'HALF_EVEN',
     currency: params.currency ?? 'USD',
   };
 }
+
+export const createPolicyRuleSet: typeof createPolicyConfig = createPolicyConfig;
+export type { PolicyRuleSet };

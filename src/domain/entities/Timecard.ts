@@ -1,4 +1,4 @@
-import { NotImplementedError } from '../types.js';
+import { DomainValidationError } from '../types.js';
 import type { Money } from '../value-objects/Money.js';
 import type { WorkInterval } from '../value-objects/WorkInterval.js';
 
@@ -22,7 +22,53 @@ export class Timecard {
     this.intervals = props.intervals;
   }
 
-  static create(_props: TimecardProps): Timecard {
-    throw new NotImplementedError('Timecard.create');
+  static create(props: TimecardProps): Timecard {
+    if (!props.id || props.id.trim().length === 0) {
+      throw new DomainValidationError('Timecard id must be a non-empty string');
+    }
+    if (!props.employeeId || props.employeeId.trim().length === 0) {
+      throw new DomainValidationError('Timecard employeeId must be a non-empty string');
+    }
+    if (props.hourlyRate.isNegative()) {
+      throw new DomainValidationError(
+        `Timecard hourlyRate cannot be negative: ${props.hourlyRate.toDecimalString()}`,
+      );
+    }
+
+    // Check duplicate interval IDs
+    const seenIds = new Set<string>();
+    for (const interval of props.intervals) {
+      if (seenIds.has(interval.id)) {
+        throw new DomainValidationError(`Duplicate WorkInterval id in timecard: "${interval.id}"`);
+      }
+      seenIds.add(interval.id);
+    }
+
+    // Sort deterministically by (startMillis, endMillis, id)
+    const sorted = [...props.intervals].sort((a, b) => {
+      const startDiff = a.startMillis() - b.startMillis();
+      if (startDiff !== 0) return startDiff;
+      const endDiff = a.endMillis() - b.endMillis();
+      if (endDiff !== 0) return endDiff;
+      return a.id.localeCompare(b.id);
+    });
+
+    // Reject overlapping WORKED intervals
+    let prevWorked: WorkInterval | undefined;
+    for (const interval of sorted) {
+      if (interval.kind === 'WORKED') {
+        if (prevWorked && interval.startMillis() < prevWorked.endMillis()) {
+          throw new DomainValidationError(
+            `Overlapping WORKED intervals: "${prevWorked.id}" and "${interval.id}"`,
+          );
+        }
+        prevWorked = interval;
+      }
+    }
+
+    return new Timecard({
+      ...props,
+      intervals: Object.freeze(sorted),
+    });
   }
 }

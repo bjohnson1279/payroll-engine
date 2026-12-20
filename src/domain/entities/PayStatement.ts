@@ -14,6 +14,28 @@ export interface PayLine {
   readonly ruleId: string;
 }
 
+export interface PayLedgerEntry {
+  readonly entryId: string;
+  readonly payLineId: string;
+  readonly category: PayCategory;
+  readonly workweekKey: string;
+  readonly localDate: string;
+  readonly minutes: number;
+  readonly hours: string;
+  readonly baseRateMinor: number;
+  readonly multiplier: string;
+  readonly amountMinor: number;
+  readonly creditAppliedMinor: number;
+  readonly ruleId: string;
+}
+
+export interface PayLedger {
+  readonly currency: string;
+  readonly entries: readonly PayLedgerEntry[];
+  readonly totalAmountMinor: number;
+  readonly totalCreditsAppliedMinor: number;
+}
+
 export interface CategoryTotal {
   readonly minutes: number;
   readonly amountMinor: number;
@@ -26,9 +48,35 @@ export interface PayStatement {
   readonly jurisdictionId: string;
   readonly currency: string;
   readonly lines: readonly PayLine[];
+  readonly ledger: PayLedger;
   readonly totalsByCategory: Readonly<Record<string, CategoryTotal>>;
   readonly totalWorkedMinutes: number;
   readonly totalUnworkedHolidayMinutes: number;
+  readonly totalPtoMinutes: number;
   readonly grossPay: Money;
   readonly auditTrail: readonly AuditEntry[];
+}
+
+export interface CategoryDelta {
+  readonly category: string;
+  readonly beforeMinutes: number;
+  readonly afterMinutes: number;
+  readonly deltaMinutes: number;
+  readonly beforeAmountMinor: number;
+  readonly afterAmountMinor: number;
+  readonly deltaAmountMinor: number;
+}
+
+export interface PayStatementDiff {
+  readonly beforeStatementId: string;
+  readonly afterStatementId: string;
+  readonly timecardId: string;
+  readonly employeeId: string;
+  readonly currency: string;
+  readonly grossPayDeltaMinor: number;
+  readonly workedMinutesDelta: number;
+  readonly categoryDeltas: readonly CategoryDelta[];
+  readonly addedLines: readonly PayLine[];
+  readonly removedLines: readonly PayLine[];
+  readonly hasChanges: boolean;
 }

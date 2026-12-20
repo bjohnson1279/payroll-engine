@@ -26,6 +26,45 @@ export interface ConsecutiveDayRule {
   readonly ruleId: string;
 }
 
+export interface AlternativeWorkweekConfig {
+  readonly enabled: boolean;
+  /** Straight-time daily limit in minutes before daily 1.5x OT kicks in (e.g., 600 for 4/10). */
+  readonly dailyStraightTimeLimitMinutes: number;
+  /** Optional daily double-time threshold in minutes (e.g., 720 = 12h in CA). */
+  readonly dailyDoubleTimeThresholdMinutes?: number;
+  /** Scheduled workdays per workweek (e.g., 4 for 4/10). */
+  readonly scheduledWorkdaysPerWeek?: number;
+  readonly ruleId: string;
+  readonly description?: string;
+}
+
+export interface EmployerCoverageOverride {
+  /** Number of employees at the employer (used with minEmployeesForDailyOvertime). */
+  readonly employeeCount?: number;
+  /** Minimum employee headcount required for state daily OT to apply (e.g., 4 in AK). */
+  readonly minEmployeesForDailyOvertime?: number;
+  /** Explicitly mark employer/employee as non-covered/exempt from state daily OT. */
+  readonly nonCoveredExemptFromDailyOvertime?: boolean;
+  /** Optional weekly OT threshold override in minutes (e.g., agricultural/small-employer). */
+  readonly weeklyOvertimeThresholdOverrideMinutes?: number;
+  readonly ruleId: string;
+  readonly description?: string;
+}
+
+export interface StateLocalOverrideHooks {
+  readonly overrideId: string;
+  readonly description?: string;
+  readonly dailyWindowMode?: DailyWindowMode;
+  readonly dailyOvertimeTiers?: readonly OvertimeTier[];
+  readonly dailyWageThreshold?: DailyWageThresholdRule | null;
+  readonly weeklyOvertimeThresholdMinutes?: number;
+  readonly weeklyOvertimeMultiplier?: string;
+  readonly weeklyOvertimeRuleId?: string;
+  readonly consecutiveDayRule?: ConsecutiveDayRule | null;
+  readonly alternativeWorkweek?: AlternativeWorkweekConfig | null;
+  readonly employerCoverage?: EmployerCoverageOverride | null;
+}
+
 export interface JurisdictionPolicy {
   readonly id: string;
   readonly name: string;
@@ -36,6 +75,9 @@ export interface JurisdictionPolicy {
   readonly weeklyOvertimeMultiplier: string;
   readonly weeklyOvertimeRuleId: string;
   readonly consecutiveDayRule?: ConsecutiveDayRule;
+  readonly alternativeWorkweek?: AlternativeWorkweekConfig;
+  readonly employerCoverage?: EmployerCoverageOverride;
+  readonly appliedOverrides?: readonly string[];
 }
 
 export interface WorkweekConfig {
@@ -52,8 +94,15 @@ export interface HolidayPolicyConfig {
   readonly holidayDates: readonly string[];
   readonly unworkedHolidayCountsTowardOvertime: boolean;
   readonly unworkedHolidayIncludedInRegularRate: boolean;
+  readonly ptoCountsTowardOvertime?: boolean;
   readonly workedHolidayMultiplier: string;
   readonly creditMode: HolidayCreditMode;
+  /**
+   * Optional explicit boolean alias for anti-double-dipping credit rules.
+   * When provided without an explicit creditMode override, `true` enforces
+   * `OFFSET_WEEKLY_OT` and `false` enforces `STACK`.
+   */
+  readonly creditTowardOvertime?: boolean;
 }
 
 export interface PolicyConfig {
@@ -63,3 +112,8 @@ export interface PolicyConfig {
   readonly roundingMode: RoundingMode;
   readonly currency: string;
 }
+
+/**
+ * Domain alias for PolicyConfig representing a complete jurisdiction + workweek + holiday rule set.
+ */
+export type PolicyRuleSet = PolicyConfig;

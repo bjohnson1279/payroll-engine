@@ -167,4 +167,38 @@ describe('Employer Holiday Policies & Credit / Anti-Double-Counting Rules', () =
     // 8*30 + 32*20 + 8*30 = $1120.00
     expect(stmt.grossPay.minorUnits).toBe(112000);
   });
+
+  it('caps OFFSET_WEEKLY_OT credit at weekly OT premium owed when worked holiday is 2.0x or 2.5x', () => {
+    const policy25x = createPolicyConfig({
+      jurisdiction: US_FLSA_JURISDICTION,
+      workweek: { startDayOfWeek: 1, startHourLocal: 0, timezone: 'America/New_York' },
+      holiday: {
+        holidayDates: ['2026-07-06'],
+        workedHolidayMultiplier: '2.5',
+        creditTowardOvertime: true, // maps to OFFSET_WEEKLY_OT
+      },
+    });
+
+    // Mon (holiday): 8h @ 2.5x = $400 (extra premium = 8 * 1.5 * $20 = $240)
+    // Tue-Sat: 5 * 8h = 40h -> 32h REG ($640) + 8h OVERTIME_WEEKLY @ 1.5x ($240, weekly OT premium = $80)
+    // Credit offset capped at -$80.00 (never claws back excess holiday pay) -> net = 400 + 640 + 240 - 80 = $1200.00
+    const timecard = Timecard.create({
+      id: 'tc-hol-25x-offset',
+      employeeId: 'emp-hol-5',
+      hourlyRate: Money.fromMinorUnits(2000, 'USD'),
+      intervals: [
+        makeUtcShift('mon', '2026-07-06T13:00:00Z', '2026-07-06T21:00:00Z'),
+        makeUtcShift('tue', '2026-07-07T13:00:00Z', '2026-07-07T21:00:00Z'),
+        makeUtcShift('wed', '2026-07-08T13:00:00Z', '2026-07-08T21:00:00Z'),
+        makeUtcShift('thu', '2026-07-09T13:00:00Z', '2026-07-09T21:00:00Z'),
+        makeUtcShift('fri', '2026-07-10T13:00:00Z', '2026-07-10T21:00:00Z'),
+        makeUtcShift('sat', '2026-07-11T13:00:00Z', '2026-07-11T21:00:00Z'),
+      ],
+    });
+
+    const stmt = engine.calculate(timecard, policy25x);
+    expect(stmt.totalsByCategory['HOLIDAY_WORKED']?.amountMinor).toBe(40000);
+    expect(stmt.totalsByCategory['HOLIDAY_CREDIT_OFFSET']?.amountMinor).toBe(-8000);
+    expect(stmt.grossPay.minorUnits).toBe(120000);
+  });
 });

@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CA_4X10_ALTERNATIVE_WORKWEEK,
   createPolicyConfig,
   Money,
   PayrollEngine,
   Timecard,
   US_CA_JURISDICTION,
+  withAlternativeWorkweek,
   WorkInterval,
 } from '../../src/domain/index.js';
 
@@ -132,5 +134,75 @@ describe('US-CA Overtime Rules (data-driven policy)', () => {
     expect(stmt.totalsByCategory['REGULAR']?.minutes).toBe(2400); // 40h
     expect(stmt.totalsByCategory['OVERTIME_DAILY']?.minutes).toBe(600); // 10h
     expect(stmt.totalsByCategory['OVERTIME_WEEKLY']).toBeUndefined();
+  });
+
+  it('pays all hours on 7th consecutive day at 1.5x when <= 8h (no double-time)', () => {
+    const dates = [
+      '2026-07-06',
+      '2026-07-07',
+      '2026-07-08',
+      '2026-07-09',
+      '2026-07-10',
+      '2026-07-11',
+      '2026-07-12',
+    ];
+    // Mon-Sat: 7h/day (42h -> 40h REG + 2h Weekly OT), Sun (7th day): 6h -> 6h OVERTIME_7TH_DAY @ 1.5x, 0 DT
+    const intervals = dates.map((d, idx) =>
+      makeLocalPdtInterval(`d7-${idx + 1}`, d, 8, idx === 6 ? 6 : 7),
+    );
+    const timecard = Timecard.create({
+      id: 'tc-ca-7th-under8',
+      employeeId: 'emp-ca-5',
+      hourlyRate: Money.fromMinorUnits(2000, 'USD'),
+      intervals,
+    });
+
+    const stmt = engine.calculate(timecard, policy);
+    expect(stmt.totalsByCategory['REGULAR']?.minutes).toBe(2400); // 40h
+    expect(stmt.totalsByCategory['OVERTIME_WEEKLY']?.minutes).toBe(120); // 2h
+    expect(stmt.totalsByCategory['OVERTIME_7TH_DAY']?.minutes).toBe(360); // 6h
+    expect(stmt.totalsByCategory['DOUBLE_TIME_7TH_DAY']).toBeUndefined();
+    // 40*20 + 2*30 + 6*30 = 800 + 60 + 180 = $1040.00
+    expect(stmt.grossPay.minorUnits).toBe(104000);
+  });
+
+  it('supports CA 4/10 alternative workweek: 4x10h is straight-time, >10h is 1.5x, >12h is 2.0x', () => {
+    const altPolicy = createPolicyConfig({
+      jurisdiction: withAlternativeWorkweek(US_CA_JURISDICTION, CA_4X10_ALTERNATIVE_WORKWEEK),
+      workweek: { startDayOfWeek: 1, startHourLocal: 0, timezone: 'America/Los_Angeles' },
+    });
+
+    // 4x10h schedule: 40h REGULAR, 0 OT
+    const tc4x10 = Timecard.create({
+      id: 'tc-ca-4x10',
+      employeeId: 'emp-ca-6',
+      hourlyRate: Money.fromMinorUnits(2000, 'USD'),
+      intervals: [
+        makeLocalPdtInterval('mon', '2026-07-06', 7, 10),
+        makeLocalPdtInterval('tue', '2026-07-07', 7, 10),
+        makeLocalPdtInterval('wed', '2026-07-08', 7, 10),
+        makeLocalPdtInterval('thu', '2026-07-09', 7, 10),
+      ],
+    });
+    const stmt4x10 = engine.calculate(tc4x10, altPolicy);
+    expect(stmt4x10.totalsByCategory['REGULAR']?.minutes).toBe(2400); // 40h
+    expect(stmt4x10.totalsByCategory['OVERTIME_DAILY']).toBeUndefined();
+    expect(stmt4x10.totalsByCategory['OVERTIME_WEEKLY']).toBeUndefined();
+    expect(stmt4x10.grossPay.minorUnits).toBe(80000);
+    expect(stmt4x10.auditTrail.some((e) => e.ruleId === 'CA_ALT_WORKWEEK_4X10')).toBe(true);
+
+    // 13h shift under CA 4/10: 10h REG + 2h 1.5x + 1h 2.0x
+    const tc13h = Timecard.create({
+      id: 'tc-ca-4x10-13h',
+      employeeId: 'emp-ca-6',
+      hourlyRate: Money.fromMinorUnits(2000, 'USD'),
+      intervals: [makeLocalPdtInterval('mon', '2026-07-06', 7, 13)],
+    });
+    const stmt13h = engine.calculate(tc13h, altPolicy);
+    expect(stmt13h.totalsByCategory['REGULAR']?.minutes).toBe(600); // 10h
+    expect(stmt13h.totalsByCategory['OVERTIME_DAILY']?.minutes).toBe(120); // 2h
+    expect(stmt13h.totalsByCategory['DOUBLE_TIME_DAILY']?.minutes).toBe(60); // 1h
+    // 10*20 + 2*30 + 1*40 = 200 + 60 + 40 = $300.00
+    expect(stmt13h.grossPay.minorUnits).toBe(30000);
   });
 });

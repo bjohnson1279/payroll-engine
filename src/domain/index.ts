@@ -6,6 +6,7 @@ export * from './value-objects/WorkInterval.js';
 export * from './entities/Timecard.js';
 export * from './entities/PayStatement.js';
 export * from './policies/presets.js';
+export * from './services/WorkdaySegmenter.js';
 export * from './services/OvertimeClassifier.js';
 export * from './services/HolidayCreditResolver.js';
 export * from './services/PayrollEngine.js';

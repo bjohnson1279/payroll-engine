@@ -13,9 +13,10 @@ export type PayCategory =
   | 'DOUBLE_TIME_7TH_DAY'
   | 'HOLIDAY_UNWORKED'
   | 'HOLIDAY_WORKED'
-  | 'HOLIDAY_CREDIT_OFFSET';
+  | 'HOLIDAY_CREDIT_OFFSET'
+  | 'PTO';
 
-export type WorkIntervalKind = 'WORKED' | 'UNWORKED_HOLIDAY';
+export type WorkIntervalKind = 'WORKED' | 'UNWORKED_HOLIDAY' | 'PTO';
 
 export class NotImplementedError extends Error {
   constructor(member: string) {

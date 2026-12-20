@@ -1,5 +1,6 @@
 export * from './types.js';
 export * from './value-objects/AuditEntry.js';
+export * from './value-objects/Bonus.js';
 export * from './value-objects/Money.js';
 export * from './value-objects/PolicyConfig.js';
 export * from './value-objects/WorkInterval.js';
@@ -10,3 +11,4 @@ export * from './services/WorkdaySegmenter.js';
 export * from './services/OvertimeClassifier.js';
 export * from './services/HolidayCreditResolver.js';
 export * from './services/PayrollEngine.js';
+export * from './services/BonusOvertimeCalculator.js';

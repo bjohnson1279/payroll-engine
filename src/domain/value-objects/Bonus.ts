@@ -1,0 +1,104 @@
+import { Decimal } from 'decimal.js';
+import { DomainValidationError, type BonusAllocationMethod, type BonusType } from '../types.js';
+import type { Money } from './Money.js';
+
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const DECIMAL = /^\d+(\.\d+)?$/;
+
+/**
+ * A nondiscretionary bonus paid in this pay run (29 CFR §778.211: promised or expected,
+ * e.g. attendance, production, safety, retention). It must be included in the regular rate
+ * of every workweek it was earned in, so overtime worked in those weeks owes more.
+ */
+export interface NondiscretionaryBonus {
+  readonly id: string;
+  readonly amount: Money;
+  readonly bonusType: BonusType;
+  /** Local YYYY-MM-DD date the bonus is paid; dates the bonus pay line. */
+  readonly paidOn: string;
+  /**
+   * Workweeks (keys = local start date of the workweek) over which the bonus was earned.
+   * Each must be a workweek of this timecard or be supplied in the timecard's
+   * priorWorkweeks. A bonus earned in a single week lists just that week.
+   */
+  readonly earnedWorkweekKeys: readonly string[];
+  /** How to spread the bonus across its workweeks. Default EQUAL_PER_WEEK. */
+  readonly allocation?: BonusAllocationMethod;
+  readonly description?: string;
+}
+
+export interface WorkweekOvertimeHours {
+  /** Overtime multiplier the hours were paid at, e.g. "1.5" or "2.0". */
+  readonly multiplier: string;
+  readonly minutes: number;
+}
+
+/**
+ * Hours of one workweek, enough to recompute the overtime a bonus adds to it. The engine
+ * keeps no history, so for weeks before this pay run the caller supplies these, normally by
+ * storing the `workweekHours` of each PayStatement and passing them back.
+ */
+export interface WorkweekHours {
+  readonly workweekKey: string;
+  /** All hours worked in the workweek, overtime included (excludes PTO and unworked holidays). */
+  readonly workedMinutes: number;
+  /** Worked minutes paid at an overtime multiplier, grouped by multiplier. */
+  readonly overtime: readonly WorkweekOvertimeHours[];
+}
+
+export function overtimeMinutesOf(week: WorkweekHours): number {
+  return week.overtime.reduce((sum, o) => sum + o.minutes, 0);
+}
+
+export function validateWorkweekHours(week: WorkweekHours, label: string): void {
+  if (!ISO_DATE.test(week.workweekKey)) {
+    throw new DomainValidationError(`${label} workweekKey must be YYYY-MM-DD: "${week.workweekKey}"`);
+  }
+  if (!Number.isInteger(week.workedMinutes) || week.workedMinutes < 0) {
+    throw new DomainValidationError(
+      `${label} ${week.workweekKey} workedMinutes must be a non-negative integer`,
+    );
+  }
+  for (const o of week.overtime) {
+    if (!DECIMAL.test(o.multiplier) || new Decimal(o.multiplier).lte(1)) {
+      throw new DomainValidationError(
+        `${label} ${week.workweekKey} overtime multiplier must be a decimal above 1: "${o.multiplier}"`,
+      );
+    }
+    if (!Number.isInteger(o.minutes) || o.minutes < 0) {
+      throw new DomainValidationError(
+        `${label} ${week.workweekKey} overtime minutes must be a non-negative integer`,
+      );
+    }
+  }
+  if (overtimeMinutesOf(week) > week.workedMinutes) {
+    throw new DomainValidationError(
+      `${label} ${week.workweekKey} has more overtime minutes than worked minutes`,
+    );
+  }
+}
+
+export function validateBonus(bonus: NondiscretionaryBonus): void {
+  if (!bonus.id || bonus.id.trim().length === 0) {
+    throw new DomainValidationError('Bonus id must be a non-empty string');
+  }
+  if (bonus.amount.minorUnits <= 0) {
+    throw new DomainValidationError(`Bonus "${bonus.id}" amount must be positive`);
+  }
+  if (!ISO_DATE.test(bonus.paidOn)) {
+    throw new DomainValidationError(`Bonus "${bonus.id}" paidOn must be YYYY-MM-DD`);
+  }
+  if (bonus.earnedWorkweekKeys.length === 0) {
+    throw new DomainValidationError(`Bonus "${bonus.id}" must list at least one earned workweek`);
+  }
+  const seen = new Set<string>();
+  for (const key of bonus.earnedWorkweekKeys) {
+    if (!ISO_DATE.test(key)) {
+      throw new DomainValidationError(`Bonus "${bonus.id}" workweek key must be YYYY-MM-DD: "${key}"`);
+    }
+    if (seen.has(key)) {
+      throw new DomainValidationError(`Bonus "${bonus.id}" lists workweek ${key} twice`);
+    }
+    seen.add(key);
+  }
+}

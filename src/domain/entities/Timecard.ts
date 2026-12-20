@@ -1,4 +1,10 @@
 import { DomainValidationError } from '../types.js';
+import {
+  validateBonus,
+  validateWorkweekHours,
+  type NondiscretionaryBonus,
+  type WorkweekHours,
+} from '../value-objects/Bonus.js';
 import type { Money } from '../value-objects/Money.js';
 import type { WorkInterval } from '../value-objects/WorkInterval.js';
 
@@ -18,6 +24,13 @@ export interface TimecardProps {
    * almost always missed clock-outs and are rejected rather than paid.
    */
   readonly maxIntervalMinutes?: number;
+  /** Nondiscretionary bonuses paid in this pay run. */
+  readonly bonuses?: readonly NondiscretionaryBonus[];
+  /**
+   * Hours of earlier workweeks that a bonus was earned in, for the bonus overtime true-up.
+   * Must not repeat a workweek this timecard has intervals in.
+   */
+  readonly priorWorkweeks?: readonly WorkweekHours[];
 }
 
 export const DEFAULT_MAX_INTERVAL_MINUTES = 1440;
@@ -28,6 +41,8 @@ export class Timecard {
   public readonly hourlyRate: Money;
   public readonly intervals: readonly WorkInterval[];
   public readonly carryInIntervalIds: ReadonlySet<string>;
+  public readonly bonuses: readonly NondiscretionaryBonus[];
+  public readonly priorWorkweeks: readonly WorkweekHours[];
 
   private constructor(props: TimecardProps) {
     this.id = props.id;
@@ -35,6 +50,8 @@ export class Timecard {
     this.hourlyRate = props.hourlyRate;
     this.intervals = props.intervals;
     this.carryInIntervalIds = new Set(props.carryInIntervalIds ?? []);
+    this.bonuses = props.bonuses ?? [];
+    this.priorWorkweeks = props.priorWorkweeks ?? [];
   }
 
   static create(props: TimecardProps): Timecard {
@@ -78,6 +95,23 @@ export class Timecard {
       }
     }
 
+    const bonusIds = new Set<string>();
+    for (const bonus of props.bonuses ?? []) {
+      validateBonus(bonus);
+      if (bonusIds.has(bonus.id)) {
+        throw new DomainValidationError(`Duplicate bonus id in timecard: "${bonus.id}"`);
+      }
+      bonusIds.add(bonus.id);
+    }
+    const priorKeys = new Set<string>();
+    for (const week of props.priorWorkweeks ?? []) {
+      validateWorkweekHours(week, 'priorWorkweeks');
+      if (priorKeys.has(week.workweekKey)) {
+        throw new DomainValidationError(`priorWorkweeks lists workweek ${week.workweekKey} twice`);
+      }
+      priorKeys.add(week.workweekKey);
+    }
+
     // Sort deterministically by (startMillis, endMillis, id)
     const sorted = [...props.intervals].sort((a, b) => {
       const startDiff = a.startMillis() - b.startMillis();
@@ -108,6 +142,10 @@ export class Timecard {
     return new Timecard({
       ...props,
       intervals: Object.freeze(sorted),
+      bonuses: Object.freeze([...(props.bonuses ?? [])].sort((a, b) => a.id.localeCompare(b.id))),
+      priorWorkweeks: Object.freeze(
+        [...(props.priorWorkweeks ?? [])].sort((a, b) => a.workweekKey.localeCompare(b.workweekKey)),
+      ),
     });
   }
 }

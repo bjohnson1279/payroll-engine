@@ -91,6 +91,17 @@ export interface EmployerCoverageOverride {
   readonly description?: string;
 }
 
+/**
+ * Jurisdiction rule for the overtime owed on a flat-sum bonus when it departs from the FLSA
+ * method (bonus / all hours worked x 0.5 per overtime hour). California (Alvarado v. Dart
+ * Container, 2018): bonus / non-overtime hours, times the full overtime multiplier.
+ */
+export interface FlatSumBonusOvertimeRule {
+  readonly method: 'NON_OVERTIME_HOURS_FULL_MULTIPLIER';
+  readonly ruleId: string;
+  readonly description?: string;
+}
+
 export interface StateLocalOverrideHooks {
   readonly overrideId: string;
   readonly description?: string;
@@ -106,6 +117,8 @@ export interface StateLocalOverrideHooks {
   readonly employerCoverage?: EmployerCoverageOverride | null;
   /** Replace the minimum wage (e.g., a higher city/county ordinance), or null to disable the check. */
   readonly minimumWage?: MinimumWageRule | null;
+  /** Replace the flat-sum bonus overtime rule, or null to use the FLSA method. */
+  readonly flatSumBonusOvertime?: FlatSumBonusOvertimeRule | null;
 }
 
 export interface JurisdictionPolicy {
@@ -122,6 +135,8 @@ export interface JurisdictionPolicy {
   readonly alternativeWorkweek?: AlternativeWorkweekConfig;
   readonly employerCoverage?: EmployerCoverageOverride;
   readonly minimumWage?: MinimumWageRule;
+  /** Absent: flat-sum bonuses use the FLSA method, like production bonuses. */
+  readonly flatSumBonusOvertime?: FlatSumBonusOvertimeRule;
   readonly appliedOverrides?: readonly string[];
 }
 

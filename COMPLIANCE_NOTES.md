@@ -12,7 +12,11 @@
    - Models the baseline 40-hour workweek 1.5x overtime threshold for non-exempt hourly employees, enforced independently per workweek (no cross-week averaging across biweekly pay periods).
    - Excludes unworked holiday and PTO hours from overtime hour accumulation by default (`unworkedHolidayCountsTowardOvertime: false`, `ptoCountsTowardOvertime: false`).
    - Implements **FLSA 29 CFR §778.115 multi-rate weighted-average regular rate** per workweek when shifts carry distinct hourly rates (`WorkInterval.hourlyRateMinor` / `rateCode`), and optionally includes unworked holiday pay in the regular-rate numerator when `unworkedHolidayIncludedInRegularRate: true`. Emits a `WEIGHTED_AVERAGE_REGULAR_RATE` `POLICY_DECISION` audit entry whenever blended regular-rate pricing applies.
-   - Does **not** automatically model nondiscretionary bonuses, piece-rate work, tip credits, or fluctuating workweek arrangements unless extended.
+   - **Nondiscretionary bonuses (29 CFR §778.208-.210):** a bonus passed in `bonuses` is paid as a `NONDISCRETIONARY_BONUS` line and included in the regular rate of every workweek listed in `earnedWorkweekKeys`. The extra overtime it creates is paid as `BONUS_OVERTIME_TRUE_UP` lines: allocated bonus / all hours worked in the week x (multiplier - 1) per overtime hour. Because the overtime premium is linear in the regular rate, this equals recomputing the week with the bonus in the numerator.
+     - A bonus earned over several weeks is spread equally per week (`EQUAL_PER_WEEK`, default) or per hour worked (`EQUAL_PER_HOUR`), per §778.209(b). Weeks that fall before this pay run are trued up retroactively.
+     - The engine stores nothing, so the caller supplies earlier weeks in `priorWorkweeks`. Every statement returns `workweekHours` for exactly this purpose; for a workweek split across two pay periods, use the later statement, which includes the carry-in hours. A bonus week with no hours supplied is rejected rather than silently skipped.
+     - Not modeled: discretionary bonuses and gifts (excluded from the regular rate, so not passed in), bonuses computed as a percentage of total earnings including overtime (§778.210, which already satisfy overtime), and crediting the true-up against remaining `OFFSET_WEEKLY_OT` holiday premium (the true-up is always paid in full).
+   - Does **not** automatically model piece-rate work, tip credits, or fluctuating workweek arrangements unless extended.
    - Supports configurable `StateLocalOverrideHooks` and `EmployerCoverageOverride` for layering state, municipal, or CBA rules on top of the federal baseline.
 
 2. **California (`US-CA`)**
@@ -21,6 +25,7 @@
      - Scheduled workdays: up to 10h straight-time, >10h to 12h at 1.5x, >12h at 2.0x.
      - **Unscheduled workday tier rules:** Supports both count-based (`scheduledWorkdaysPerWeek: 4`) and explicit weekday schedules (`scheduledDaysOfWeek: [1, 2, 3, 4]`), applying `unscheduledDayTiers` (1.5x for the first 8h via `CA_ALT_WORKWEEK_UNSCHEDULED_DAY_OT_8H` and 2.0x after 8h via `CA_ALT_WORKWEEK_UNSCHEDULED_DAY_DT_OVER_8H`) without pyramiding into weekly OT.
      - Actual California alternative workweek schedules require formal secret-ballot employee elections and DLSE filing under applicable IWC Wage Orders.
+   - **Flat-sum bonuses** (`bonusType: 'FLAT_SUM'`) follow *Alvarado v. Dart Container* (Cal. 2018), rule `CA_ALVARADO_FLAT_SUM_BONUS`: the bonus is divided by non-overtime hours only and paid at the full overtime multiplier (1.5x or 2.0x) on overtime hours. Production bonuses use the FLSA method. If a week has no non-overtime hours, the FLSA method is used and the audit entry says so. For a multi-week flat-sum bonus allocated `EQUAL_PER_HOUR`, the split between weeks is by all worked hours. Disable with the `flatSumBonusOvertime: null` override.
    - Does not model meal/rest break premiums, split-shift premiums, reporting-time pay, or industry-specific Wage Order exceptions.
 
 3. **Nevada (`US-NV`)**

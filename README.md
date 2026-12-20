@@ -95,6 +95,31 @@ curl -s -X POST http://localhost:3000/api/v1/payruns/preview \
   }' | jq
 ```
 
+#### Nondiscretionary bonuses and the overtime true-up
+
+Pass `bonuses` to pay a nondiscretionary bonus and the overtime it adds to the regular rate of every workweek it was earned in. Weeks before this pay run go in `priorWorkweeks`, copied from the `workweekHours` of the statements that covered them (the engine keeps no history):
+
+```json
+{
+  "bonuses": [
+    {
+      "id": "q3-attendance",
+      "amountMinor": 26000,
+      "bonusType": "PRODUCTION",
+      "paidOn": "2026-07-10",
+      "earnedWorkweekKeys": ["2026-06-22", "2026-06-29", "2026-07-06"],
+      "allocation": "EQUAL_PER_WEEK"
+    }
+  ],
+  "priorWorkweeks": [
+    { "workweekKey": "2026-06-22", "workedMinutes": 2700, "overtime": [{ "multiplier": "1.5", "minutes": 300 }] },
+    { "workweekKey": "2026-06-29", "workedMinutes": 2400, "overtime": [] }
+  ]
+}
+```
+
+The result has a `NONDISCRETIONARY_BONUS` line for the bonus and a `BONUS_OVERTIME_TRUE_UP` line per workweek and overtime multiplier. `US-CA` prices `FLAT_SUM` bonuses by the *Alvarado* method; see [COMPLIANCE_NOTES.md](./COMPLIANCE_NOTES.md).
+
 ### 4. Batch Payrun Evaluation (`POST /api/v1/payruns/batch`)
 
 Isolates per-record schema or domain validation errors without failing valid records in the batch (up to 100 items per request):

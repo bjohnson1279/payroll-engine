@@ -1,4 +1,10 @@
 import { DomainValidationError } from '../types.js';
+import {
+  validateBonus,
+  validateWorkweekHours,
+  type NondiscretionaryBonus,
+  type WorkweekHours,
+} from '../value-objects/Bonus.js';
 import type { Money } from '../value-objects/Money.js';
 import type { WorkInterval } from '../value-objects/WorkInterval.js';
 
@@ -7,19 +13,45 @@ export interface TimecardProps {
   readonly employeeId: string;
   readonly hourlyRate: Money;
   readonly intervals: readonly WorkInterval[];
+  /**
+   * IDs of intervals from a prior pay period that fall in a workweek shared with this
+   * period. They count toward overtime thresholds, consecutive-day streaks and the
+   * regular rate, but were already paid and produce no pay lines here.
+   */
+  readonly carryInIntervalIds?: readonly string[];
+  /**
+   * Longest single interval accepted, in minutes (default 1440 = 24h). Longer intervals are
+   * almost always missed clock-outs and are rejected rather than paid.
+   */
+  readonly maxIntervalMinutes?: number;
+  /** Nondiscretionary bonuses paid in this pay run. */
+  readonly bonuses?: readonly NondiscretionaryBonus[];
+  /**
+   * Hours of earlier workweeks that a bonus was earned in, for the bonus overtime true-up.
+   * Must not repeat a workweek this timecard has intervals in.
+   */
+  readonly priorWorkweeks?: readonly WorkweekHours[];
 }
+
+export const DEFAULT_MAX_INTERVAL_MINUTES = 1440;
 
 export class Timecard {
   public readonly id: string;
   public readonly employeeId: string;
   public readonly hourlyRate: Money;
   public readonly intervals: readonly WorkInterval[];
+  public readonly carryInIntervalIds: ReadonlySet<string>;
+  public readonly bonuses: readonly NondiscretionaryBonus[];
+  public readonly priorWorkweeks: readonly WorkweekHours[];
 
   private constructor(props: TimecardProps) {
     this.id = props.id;
     this.employeeId = props.employeeId;
     this.hourlyRate = props.hourlyRate;
     this.intervals = props.intervals;
+    this.carryInIntervalIds = new Set(props.carryInIntervalIds ?? []);
+    this.bonuses = props.bonuses ?? [];
+    this.priorWorkweeks = props.priorWorkweeks ?? [];
   }
 
   static create(props: TimecardProps): Timecard {
@@ -35,6 +67,20 @@ export class Timecard {
       );
     }
 
+    const maxIntervalMinutes = props.maxIntervalMinutes ?? DEFAULT_MAX_INTERVAL_MINUTES;
+    if (!Number.isFinite(maxIntervalMinutes) || maxIntervalMinutes <= 0) {
+      throw new DomainValidationError(
+        `Timecard maxIntervalMinutes must be a positive number, received: ${maxIntervalMinutes}`,
+      );
+    }
+    for (const interval of props.intervals) {
+      if (interval.durationMinutes() > maxIntervalMinutes) {
+        throw new DomainValidationError(
+          `WorkInterval "${interval.id}" lasts ${interval.durationMinutes() / 60}h, longer than the ${maxIntervalMinutes / 60}h maximum (likely a missed clock-out)`,
+        );
+      }
+    }
+
     // Check duplicate interval IDs
     const seenIds = new Set<string>();
     for (const interval of props.intervals) {
@@ -42,6 +88,28 @@ export class Timecard {
         throw new DomainValidationError(`Duplicate WorkInterval id in timecard: "${interval.id}"`);
       }
       seenIds.add(interval.id);
+    }
+    for (const carryInId of props.carryInIntervalIds ?? []) {
+      if (!seenIds.has(carryInId)) {
+        throw new DomainValidationError(`Unknown carry-in interval id: "${carryInId}"`);
+      }
+    }
+
+    const bonusIds = new Set<string>();
+    for (const bonus of props.bonuses ?? []) {
+      validateBonus(bonus);
+      if (bonusIds.has(bonus.id)) {
+        throw new DomainValidationError(`Duplicate bonus id in timecard: "${bonus.id}"`);
+      }
+      bonusIds.add(bonus.id);
+    }
+    const priorKeys = new Set<string>();
+    for (const week of props.priorWorkweeks ?? []) {
+      validateWorkweekHours(week, 'priorWorkweeks');
+      if (priorKeys.has(week.workweekKey)) {
+        throw new DomainValidationError(`priorWorkweeks lists workweek ${week.workweekKey} twice`);
+      }
+      priorKeys.add(week.workweekKey);
     }
 
     // Sort deterministically by (startMillis, endMillis, id)
@@ -53,22 +121,31 @@ export class Timecard {
       return a.id.localeCompare(b.id);
     });
 
-    // Reject overlapping WORKED intervals
-    let prevWorked: WorkInterval | undefined;
+    // Reject overlapping intervals of any kind: worked, PTO and unworked holiday time
+    // covering the same minutes would be paid twice.
+    let latestEnding: WorkInterval | undefined;
     for (const interval of sorted) {
-      if (interval.kind === 'WORKED') {
-        if (prevWorked && interval.startMillis() < prevWorked.endMillis()) {
-          throw new DomainValidationError(
-            `Overlapping WORKED intervals: "${prevWorked.id}" and "${interval.id}"`,
-          );
-        }
-        prevWorked = interval;
+      if (latestEnding && interval.startMillis() < latestEnding.endMillis()) {
+        const kinds =
+          latestEnding.kind === interval.kind
+            ? interval.kind
+            : `${latestEnding.kind} and ${interval.kind}`;
+        throw new DomainValidationError(
+          `Overlapping ${kinds} intervals: "${latestEnding.id}" and "${interval.id}"`,
+        );
+      }
+      if (!latestEnding || interval.endMillis() > latestEnding.endMillis()) {
+        latestEnding = interval;
       }
     }
 
     return new Timecard({
       ...props,
       intervals: Object.freeze(sorted),
+      bonuses: Object.freeze([...(props.bonuses ?? [])].sort((a, b) => a.id.localeCompare(b.id))),
+      priorWorkweeks: Object.freeze(
+        [...(props.priorWorkweeks ?? [])].sort((a, b) => a.workweekKey.localeCompare(b.workweekKey)),
+      ),
     });
   }
 }

@@ -70,6 +70,9 @@ export function registerV1Routes(
                 tiers: [...rule.consecutiveDayRule.tiers],
               }
             : undefined,
+          minimumWage: rule.minimumWage
+            ? { ...rule.minimumWage, schedule: [...rule.minimumWage.schedule] }
+            : undefined,
         })),
       };
     },
@@ -81,6 +84,26 @@ export function registerV1Routes(
       schema: {
         tags: ['Payruns'],
         summary: 'Calculate a single employee payrun with itemized PayLedger and AuditEntry trail',
+        body: CalculatePayrunRequestSchema,
+        response: {
+          200: PayrunCalculationResponseSchema,
+          400: ProblemDetailsSchema,
+          422: ProblemDetailsSchema,
+        },
+      },
+    },
+    async (request) => {
+      const result = useCase.execute(request.body as CalculatePayrunInput);
+      return toMutablePayrunResponse(result);
+    },
+  );
+
+  typedApp.post(
+    '/payruns/preview',
+    {
+      schema: {
+        tags: ['Payruns'],
+        summary: 'Stateless payrun preview returning itemized PayLines, PayLedger, and AuditEntry trail',
         body: CalculatePayrunRequestSchema,
         response: {
           200: PayrunCalculationResponseSchema,
@@ -240,6 +263,7 @@ export function registerV1Routes(
       return {
         ...diff,
         bucketDeltas: [...diff.bucketDeltas],
+        policyDecisionDiff: [...diff.policyDecisionDiff],
       };
     },
   );
@@ -254,6 +278,7 @@ function toMutablePayrunResponse(output: PayrunCalculationOutput) {
       entries: [...output.ledger.entries],
     },
     lines: [...output.lines],
+    workweekHours: output.workweekHours.map((w) => ({ ...w, overtime: [...w.overtime] })),
     auditTrail: output.auditTrail.map((entry) => ({
       ...entry,
       metadata: entry.metadata ? { ...entry.metadata } : undefined,

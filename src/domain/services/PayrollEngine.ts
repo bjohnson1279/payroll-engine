@@ -8,11 +8,14 @@ import type {
   PayLine,
   PayStatement,
   PayStatementDiff,
+  PolicyDecisionDiffEntry,
 } from '../entities/PayStatement.js';
 import type { Timecard } from '../entities/Timecard.js';
 import type { AuditEntry } from '../value-objects/AuditEntry.js';
 import { Money } from '../value-objects/Money.js';
-import type { PolicyConfig } from '../value-objects/PolicyConfig.js';
+import type { MinimumWageRule, PolicyConfig } from '../value-objects/PolicyConfig.js';
+import { DomainValidationError } from '../types.js';
+import { BonusOvertimeCalculator } from './BonusOvertimeCalculator.js';
 import { HolidayCreditResolver } from './HolidayCreditResolver.js';
 import { OvertimeClassifier } from './OvertimeClassifier.js';
 
@@ -20,18 +23,188 @@ function formatHours(minutes: number): string {
   return new Decimal(minutes).div(60).toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toString();
 }
 
+const OT_CATEGORIES = new Set([
+  'OVERTIME_DAILY',
+  'DOUBLE_TIME_DAILY',
+  'OVERTIME_WEEKLY',
+  'OVERTIME_7TH_DAY',
+  'DOUBLE_TIME_7TH_DAY',
+]);
+
+interface WorkweekRegularRateInfo {
+  readonly regularRateMinorDecimal: Decimal;
+  readonly usesBlendedRegularRate: boolean;
+  readonly totalWorkedMinutes: number;
+  readonly includedUnworkedHolidayMinutes: number;
+  /** Non-creditable (< 1.5x) worked-holiday premium included in the regular-rate numerator. */
+  readonly includedHolidayPremiumMinor: Decimal;
+}
+
 export class PayrollEngine {
   constructor(
     private readonly overtimeClassifier: OvertimeClassifier = new OvertimeClassifier(),
     private readonly holidayCreditResolver: HolidayCreditResolver = new HolidayCreditResolver(),
+    private readonly bonusOvertimeCalculator: BonusOvertimeCalculator = new BonusOvertimeCalculator(),
   ) {}
+
+  private computeWorkweekRegularRates(
+    slices: readonly {
+      workweekKey: string;
+      category: string;
+      minutes: number;
+      hourlyRateMinor?: number;
+    }[],
+    defaultRateMinor: number,
+    includeUnworkedHolidayInRegularRate: boolean,
+    workedHolidayMultiplier: string,
+  ): Map<string, WorkweekRegularRateInfo> {
+    // FLSA §7(e)(6)/(7): only premiums of at least 1.5x may be excluded from the regular rate.
+    // A smaller worked-holiday premium is ordinary remuneration and must be included.
+    const holidayPremiumMult = new Decimal(workedHolidayMultiplier).minus(1);
+    const holidayPremiumIncluded = holidayPremiumMult.gt(0) && holidayPremiumMult.lt('0.5');
+
+    const groups = new Map<
+      string,
+      {
+        workedMinutes: number;
+        workedStraightTimeMinor: Decimal;
+        unworkedHolidayMinutes: number;
+        unworkedHolidayMinor: Decimal;
+        distinctRates: Set<number>;
+        holidayPremiumMinor: Decimal;
+      }
+    >();
+
+    for (const slice of slices) {
+      let g = groups.get(slice.workweekKey);
+      if (!g) {
+        g = {
+          workedMinutes: 0,
+          workedStraightTimeMinor: new Decimal(0),
+          unworkedHolidayMinutes: 0,
+          unworkedHolidayMinor: new Decimal(0),
+          distinctRates: new Set<number>(),
+          holidayPremiumMinor: new Decimal(0),
+        };
+        groups.set(slice.workweekKey, g);
+      }
+
+      const rateMinor = slice.hourlyRateMinor ?? defaultRateMinor;
+      if (slice.category === 'HOLIDAY_UNWORKED') {
+        g.unworkedHolidayMinutes += slice.minutes;
+        g.unworkedHolidayMinor = g.unworkedHolidayMinor.add(
+          new Decimal(rateMinor).mul(slice.minutes).div(60),
+        );
+      } else if (slice.category !== 'PTO') {
+        g.workedMinutes += slice.minutes;
+        g.workedStraightTimeMinor = g.workedStraightTimeMinor.add(
+          new Decimal(rateMinor).mul(slice.minutes).div(60),
+        );
+        g.distinctRates.add(rateMinor);
+        if (slice.category === 'HOLIDAY_WORKED' && holidayPremiumIncluded) {
+          g.holidayPremiumMinor = g.holidayPremiumMinor.add(
+            new Decimal(rateMinor).mul(slice.minutes).mul(holidayPremiumMult).div(60),
+          );
+        }
+      }
+    }
+
+    const result = new Map<string, WorkweekRegularRateInfo>();
+    for (const [weekKey, g] of groups.entries()) {
+      const hasMultiRate = g.distinctRates.size > 1;
+      const includesUnworkedHol =
+        includeUnworkedHolidayInRegularRate && g.unworkedHolidayMinutes > 0;
+      const includesHolPremium = g.holidayPremiumMinor.gt(0);
+      const usesBlendedRegularRate =
+        (hasMultiRate || includesUnworkedHol || includesHolPremium) && g.workedMinutes > 0;
+
+      if (usesBlendedRegularRate) {
+        let numerator = includesUnworkedHol
+          ? g.workedStraightTimeMinor.add(g.unworkedHolidayMinor)
+          : g.workedStraightTimeMinor;
+        numerator = numerator.add(g.holidayPremiumMinor);
+        const workedHours = new Decimal(g.workedMinutes).div(60);
+        result.set(weekKey, {
+          regularRateMinorDecimal: numerator.div(workedHours),
+          usesBlendedRegularRate: true,
+          totalWorkedMinutes: g.workedMinutes,
+          includedUnworkedHolidayMinutes: includesUnworkedHol ? g.unworkedHolidayMinutes : 0,
+          includedHolidayPremiumMinor: g.holidayPremiumMinor,
+        });
+      } else {
+        const singleRate =
+          g.distinctRates.size === 1 ? [...g.distinctRates][0]! : defaultRateMinor;
+        result.set(weekKey, {
+          regularRateMinorDecimal: new Decimal(singleRate),
+          usesBlendedRegularRate: false,
+          totalWorkedMinutes: g.workedMinutes,
+          includedUnworkedHolidayMinutes: 0,
+          includedHolidayPremiumMinor: new Decimal(0),
+        });
+      }
+    }
+
+    return result;
+  }
+
+  /** Minimum hourly rate (minor units) in effect on a local date, or undefined if none yet. */
+  static minimumWageOn(rule: MinimumWageRule, localDate: string): number | undefined {
+    let rate: number | undefined;
+    let rateDate = '';
+    for (const step of rule.schedule) {
+      if (step.effectiveDate <= localDate && step.effectiveDate >= rateDate) {
+        rate = step.hourlyMinor;
+        rateDate = step.effectiveDate;
+      }
+    }
+    return rate;
+  }
+
+  /**
+   * Rejects a payrun when any worked hour is paid below the jurisdiction minimum wage in
+   * effect on that date. Checked per hour (not averaged across the workweek), which is the
+   * stricter state-law standard.
+   */
+  private assertMinimumWage(
+    slices: readonly {
+      sourceIntervalId: string;
+      localDate: string;
+      category: string;
+      hourlyRateMinor?: number;
+    }[],
+    timecard: Timecard,
+    policy: PolicyConfig,
+  ): void {
+    const rule = policy.jurisdiction.minimumWage;
+    if (!rule) return;
+    for (const slice of slices) {
+      if (slice.category === 'HOLIDAY_UNWORKED' || slice.category === 'PTO') continue;
+      if (timecard.carryInIntervalIds.has(slice.sourceIntervalId)) continue;
+      const minimum = PayrollEngine.minimumWageOn(rule, slice.localDate);
+      if (minimum === undefined) continue;
+      const rate = slice.hourlyRateMinor ?? timecard.hourlyRate.minorUnits;
+      if (rate < minimum) {
+        throw new DomainValidationError(
+          `Entry "${slice.sourceIntervalId}" on ${slice.localDate} is paid $${(rate / 100).toFixed(2)}/hr, below the ${policy.jurisdiction.id} minimum wage of $${(minimum / 100).toFixed(2)}/hr [${rule.ruleId}]`,
+        );
+      }
+    }
+  }
 
   calculate(timecard: Timecard, policy: PolicyConfig): PayStatement {
     const classification = this.overtimeClassifier.classify(timecard, policy);
+    this.assertMinimumWage(classification.slices, timecard, policy);
     const holidayResolution = this.holidayCreditResolver.resolve(
       classification.slices,
       timecard,
       policy,
+    );
+
+    const regularRatesByWeek = this.computeWorkweekRegularRates(
+      holidayResolution.slices,
+      timecard.hourlyRate.minorUnits,
+      policy.holiday.unworkedHolidayIncludedInRegularRate,
+      policy.holiday.workedHolidayMultiplier,
     );
 
     const lines: PayLine[] = [];
@@ -41,6 +214,26 @@ export class PayrollEngine {
       ...holidayResolution.auditEntries,
     ];
 
+    for (const [workweekKey, rr] of [...regularRatesByWeek.entries()].sort(([a], [b]) =>
+      a.localeCompare(b),
+    )) {
+      if (rr.usesBlendedRegularRate) {
+        const rrDollars = rr.regularRateMinorDecimal.div(100).toFixed(4);
+        rawAuditEntries.push({
+          ruleId: 'WEIGHTED_AVERAGE_REGULAR_RATE',
+          category: 'POLICY_DECISION',
+          workweekKey,
+          explanation: `Computed FLSA weighted-average regular rate of $${rrDollars}/hr for workweek ${workweekKey} (${rr.totalWorkedMinutes / 60}h worked${rr.includedUnworkedHolidayMinutes > 0 ? `, including ${rr.includedUnworkedHolidayMinutes / 60}h unworked holiday pay` : ''}${rr.includedHolidayPremiumMinor.gt(0) ? `, including $${rr.includedHolidayPremiumMinor.div(100).toFixed(4)} non-creditable worked-holiday premium` : ''}).`,
+          metadata: {
+            regularRateMinorExact: rr.regularRateMinorDecimal.toString(),
+            includedHolidayPremiumMinorExact: rr.includedHolidayPremiumMinor.toString(),
+            totalWorkedMinutes: rr.totalWorkedMinutes,
+            includedUnworkedHolidayMinutes: rr.includedUnworkedHolidayMinutes,
+          },
+        });
+      }
+    }
+
     let lineCounter = 0;
     let totalWorkedMinutes = 0;
     let totalUnworkedHolidayMinutes = 0;
@@ -49,15 +242,52 @@ export class PayrollEngine {
 
     // 1. Emit PayLines & PayLedgerEntries for classified slices
     for (const slice of holidayResolution.slices) {
+      // Prior-period carry-in hours shape classification but were paid in their own period.
+      if (timecard.carryInIntervalIds.has(slice.sourceIntervalId)) continue;
       lineCounter += 1;
       const lineId = `line-${lineCounter}`;
-      const payCalc = Money.calculatePay(
-        timecard.hourlyRate.minorUnits,
-        slice.minutes,
-        slice.multiplier,
-        policy.roundingMode,
-        policy.currency,
-      );
+      const sliceRateMinor = slice.hourlyRateMinor ?? timecard.hourlyRate.minorUnits;
+      const sliceBaseRate = Money.fromMinorUnits(sliceRateMinor, policy.currency);
+      const weekRegularRate = regularRatesByWeek.get(slice.workweekKey);
+
+      let amount: Money;
+      let exactMinorDecimal: string;
+
+      const usesBlendedOtPricing =
+        weekRegularRate?.usesBlendedRegularRate === true &&
+        (OT_CATEGORIES.has(slice.category) || slice.stackedOvertimeMultiplier !== undefined);
+
+      if (usesBlendedOtPricing && weekRegularRate) {
+        // FLSA 29 CFR §778.115: straight-time at shift job rate + OT premium at weighted-average regular rate.
+        // For a stacked holiday+OT slice, the holiday premium is priced at the job rate and only the
+        // overtime premium at the weighted regular rate.
+        const otMult = new Decimal(slice.stackedOvertimeMultiplier ?? slice.multiplier);
+        const jobRateMult = new Decimal(slice.multiplier).minus(otMult).add(1);
+        const baseExact = new Decimal(sliceRateMinor).mul(slice.minutes).mul(jobRateMult).div(60);
+        const premiumMult = otMult.minus(1);
+        const premiumExact = weekRegularRate.regularRateMinorDecimal
+          .mul(slice.minutes)
+          .mul(premiumMult)
+          .div(60);
+        const totalExact = baseExact.add(premiumExact);
+        const rounding =
+          policy.roundingMode === 'HALF_EVEN'
+            ? Decimal.ROUND_HALF_EVEN
+            : Decimal.ROUND_HALF_UP;
+        const roundedMinor = totalExact.toDecimalPlaces(0, rounding).toNumber();
+        amount = Money.fromMinorUnits(roundedMinor, policy.currency);
+        exactMinorDecimal = totalExact.toString();
+      } else {
+        const payCalc = Money.calculatePay(
+          sliceRateMinor,
+          slice.minutes,
+          slice.multiplier,
+          policy.roundingMode,
+          policy.currency,
+        );
+        amount = payCalc.amount;
+        exactMinorDecimal = payCalc.exactMinorDecimal;
+      }
 
       const line: PayLine = {
         id: lineId,
@@ -65,9 +295,9 @@ export class PayrollEngine {
         workweekKey: slice.workweekKey,
         localDate: slice.localDate,
         minutes: slice.minutes,
-        baseRate: timecard.hourlyRate,
+        baseRate: sliceBaseRate,
         multiplier: slice.multiplier,
-        amount: payCalc.amount,
+        amount,
         ruleId: slice.ruleId,
       };
       lines.push(line);
@@ -81,9 +311,9 @@ export class PayrollEngine {
         localDate: slice.localDate,
         minutes: slice.minutes,
         hours: hoursStr,
-        baseRateMinor: timecard.hourlyRate.minorUnits,
+        baseRateMinor: sliceRateMinor,
         multiplier: slice.multiplier,
-        amountMinor: payCalc.amount.minorUnits,
+        amountMinor: amount.minorUnits,
         creditAppliedMinor: 0,
         ruleId: slice.ruleId,
       });
@@ -104,15 +334,21 @@ export class PayrollEngine {
         localDate: slice.localDate,
         minutes: slice.minutes,
         hours: hoursStr,
-        rateMinor: timecard.hourlyRate.minorUnits,
+        rateMinor: sliceRateMinor,
         multiplier: slice.multiplier,
-        amountMinor: payCalc.amount.minorUnits,
+        amountMinor: amount.minorUnits,
         creditAppliedMinor: 0,
-        explanation: `${slice.category}: ${hoursStr}h (${slice.minutes}m) on ${slice.localDate} at $${timecard.hourlyRate.toDecimalString()}/hr x ${slice.multiplier} = $${payCalc.amount.toDecimalString()} [${slice.ruleId}]`,
+        explanation:
+          usesBlendedOtPricing && weekRegularRate
+            ? `${slice.category}: ${hoursStr}h (${slice.minutes}m) on ${slice.localDate} at job rate $${sliceBaseRate.toDecimalString()}/hr + weighted regular rate $${weekRegularRate.regularRateMinorDecimal.div(100).toFixed(4)}/hr premium (x${slice.multiplier}) = $${amount.toDecimalString()} [${slice.ruleId}]`
+            : `${slice.category}: ${hoursStr}h (${slice.minutes}m) on ${slice.localDate} at $${sliceBaseRate.toDecimalString()}/hr x ${slice.multiplier} = $${amount.toDecimalString()} [${slice.ruleId}]`,
         metadata: {
           sourceIntervalId: slice.sourceIntervalId,
-          exactMinorDecimal: payCalc.exactMinorDecimal,
+          exactMinorDecimal,
           roundingMode: policy.roundingMode,
+          ...(weekRegularRate?.usesBlendedRegularRate
+            ? { weightedRegularRateMinor: weekRegularRate.regularRateMinorDecimal.toString() }
+            : {}),
         },
       });
     }
@@ -170,7 +406,74 @@ export class PayrollEngine {
       });
     }
 
-    // 3. Aggregate totalsByCategory & grossPay deterministically
+    // 3. Nondiscretionary bonuses: the bonus itself, plus the overtime it adds to every
+    //    workweek it was earned in (current weeks and, as a true-up, prior weeks).
+    const workweekHours = BonusOvertimeCalculator.summarizeWorkweekHours(holidayResolution.slices);
+    const bonusResult = this.bonusOvertimeCalculator.calculate(timecard, policy, workweekHours);
+    rawAuditEntries.push(...bonusResult.auditEntries);
+    const rounding =
+      policy.roundingMode === 'HALF_EVEN' ? Decimal.ROUND_HALF_EVEN : Decimal.ROUND_HALF_UP;
+    for (const item of bonusResult.items) {
+      lineCounter += 1;
+      const lineId = `line-${lineCounter}`;
+      const amount = Money.fromMinorUnits(
+        item.amountMinorExact.toDecimalPlaces(0, rounding).toNumber(),
+        policy.currency,
+      );
+      const baseRateMinor = item.rateMinorExact.toDecimalPlaces(0, rounding).toNumber();
+      const hoursStr = formatHours(item.minutes);
+      lines.push({
+        id: lineId,
+        category: item.category,
+        workweekKey: item.workweekKey,
+        localDate: item.localDate,
+        minutes: item.minutes,
+        baseRate: Money.fromMinorUnits(baseRateMinor, policy.currency),
+        multiplier: item.multiplier,
+        amount,
+        ruleId: item.ruleId,
+      });
+      ledgerEntries.push({
+        entryId: `ledger-${lineCounter}`,
+        payLineId: lineId,
+        category: item.category,
+        workweekKey: item.workweekKey,
+        localDate: item.localDate,
+        minutes: item.minutes,
+        hours: hoursStr,
+        baseRateMinor,
+        multiplier: item.multiplier,
+        amountMinor: amount.minorUnits,
+        creditAppliedMinor: 0,
+        ruleId: item.ruleId,
+      });
+      rawAuditEntries.push({
+        ruleId: item.ruleId,
+        category: item.category,
+        payLineId: lineId,
+        workweekKey: item.workweekKey,
+        localDate: item.localDate,
+        minutes: item.minutes,
+        hours: hoursStr,
+        rateMinor: baseRateMinor,
+        multiplier: item.multiplier,
+        amountMinor: amount.minorUnits,
+        creditAppliedMinor: 0,
+        explanation:
+          item.category === 'NONDISCRETIONARY_BONUS'
+            ? `NONDISCRETIONARY_BONUS "${item.bonusId}" paid ${item.localDate}: $${amount.toDecimalString()} [${item.ruleId}]`
+            : `BONUS_OVERTIME_TRUE_UP "${item.bonusId}"${item.isPriorWorkweek ? ' (prior workweek)' : ''}: ${hoursStr}h overtime in workweek ${item.workweekKey} x bonus regular-rate increase $${item.rateMinorExact.div(100).toFixed(4)}/hr x ${item.multiplier} = $${amount.toDecimalString()} [${item.ruleId}]`,
+        metadata: {
+          bonusId: item.bonusId,
+          exactMinorDecimal: item.amountMinorExact.toString(),
+          rateMinorExact: item.rateMinorExact.toString(),
+          isPriorWorkweek: item.isPriorWorkweek,
+          roundingMode: policy.roundingMode,
+        },
+      });
+    }
+
+    // 4. Aggregate totalsByCategory & grossPay deterministically
     const totalsMap: Record<string, { minutes: number; amountMinor: number }> = {};
     let grossMinor = 0;
 
@@ -208,7 +511,7 @@ export class PayrollEngine {
       ...entry,
     }));
 
-    // 4. Deterministic statementId derived from canonical inputs and results
+    // 5. Deterministic statementId derived from canonical inputs and results
     const canonicalKey = JSON.stringify({
       timecardId: timecard.id,
       employeeId: timecard.employeeId,
@@ -241,6 +544,7 @@ export class PayrollEngine {
       totalUnworkedHolidayMinutes,
       totalPtoMinutes,
       grossPay,
+      workweekHours,
       auditTrail,
     };
   }
@@ -312,6 +616,61 @@ export class PayrollEngine {
     const grossPayDeltaMinor = after.grossPay.minorUnits - before.grossPay.minorUnits;
     const workedMinutesDelta = after.totalWorkedMinutes - before.totalWorkedMinutes;
 
+    // Compare POLICY_DECISION audit entries between before and after statements
+    const decisionKey = (e: AuditEntry): string =>
+      `${e.ruleId}|${e.workweekKey ?? ''}|${e.localDate ?? ''}`;
+
+    const beforeDecisions = new Map<string, AuditEntry>();
+    for (const entry of before.auditTrail) {
+      if (entry.category === 'POLICY_DECISION') {
+        beforeDecisions.set(decisionKey(entry), entry);
+      }
+    }
+
+    const afterDecisions = new Map<string, AuditEntry>();
+    for (const entry of after.auditTrail) {
+      if (entry.category === 'POLICY_DECISION') {
+        afterDecisions.set(decisionKey(entry), entry);
+      }
+    }
+
+    const allDecisionKeys = new Set<string>([
+      ...beforeDecisions.keys(),
+      ...afterDecisions.keys(),
+    ]);
+    const policyDecisionDiff: PolicyDecisionDiffEntry[] = [];
+
+    for (const key of [...allDecisionKeys].sort()) {
+      const b = beforeDecisions.get(key);
+      const a = afterDecisions.get(key);
+      if (!b && a) {
+        policyDecisionDiff.push({
+          change: 'ADDED',
+          ruleId: a.ruleId,
+          workweekKey: a.workweekKey,
+          localDate: a.localDate,
+          afterExplanation: a.explanation,
+        });
+      } else if (b && !a) {
+        policyDecisionDiff.push({
+          change: 'REMOVED',
+          ruleId: b.ruleId,
+          workweekKey: b.workweekKey,
+          localDate: b.localDate,
+          beforeExplanation: b.explanation,
+        });
+      } else if (b && a && b.explanation !== a.explanation) {
+        policyDecisionDiff.push({
+          change: 'CHANGED',
+          ruleId: a.ruleId,
+          workweekKey: a.workweekKey,
+          localDate: a.localDate,
+          beforeExplanation: b.explanation,
+          afterExplanation: a.explanation,
+        });
+      }
+    }
+
     return {
       beforeStatementId: before.statementId,
       afterStatementId: after.statementId,
@@ -323,12 +682,14 @@ export class PayrollEngine {
       categoryDeltas,
       addedLines,
       removedLines,
+      policyDecisionDiff,
       hasChanges:
         grossPayDeltaMinor !== 0 ||
         workedMinutesDelta !== 0 ||
         categoryDeltas.length > 0 ||
         addedLines.length > 0 ||
-        removedLines.length > 0,
+        removedLines.length > 0 ||
+        policyDecisionDiff.length > 0,
     };
   }
 }

@@ -1,4 +1,5 @@
 import type { PayCategory } from '../types.js';
+import type { WorkweekHours } from '../value-objects/Bonus.js';
 import type { AuditEntry } from '../value-objects/AuditEntry.js';
 import type { Money } from '../value-objects/Money.js';
 
@@ -54,6 +55,12 @@ export interface PayStatement {
   readonly totalUnworkedHolidayMinutes: number;
   readonly totalPtoMinutes: number;
   readonly grossPay: Money;
+  /**
+   * Worked and overtime minutes per workweek in this pay run (carry-in hours included).
+   * Store these: a later pay run passes them back as priorWorkweeks to true up the
+   * overtime on a bonus earned across these weeks.
+   */
+  readonly workweekHours: readonly WorkweekHours[];
   readonly auditTrail: readonly AuditEntry[];
 }
 
@@ -67,6 +74,15 @@ export interface CategoryDelta {
   readonly deltaAmountMinor: number;
 }
 
+export interface PolicyDecisionDiffEntry {
+  readonly change: 'ADDED' | 'REMOVED' | 'CHANGED';
+  readonly ruleId: string;
+  readonly workweekKey?: string;
+  readonly localDate?: string;
+  readonly beforeExplanation?: string;
+  readonly afterExplanation?: string;
+}
+
 export interface PayStatementDiff {
   readonly beforeStatementId: string;
   readonly afterStatementId: string;
@@ -78,5 +94,6 @@ export interface PayStatementDiff {
   readonly categoryDeltas: readonly CategoryDelta[];
   readonly addedLines: readonly PayLine[];
   readonly removedLines: readonly PayLine[];
+  readonly policyDecisionDiff: readonly PolicyDecisionDiffEntry[];
   readonly hasChanges: boolean;
 }

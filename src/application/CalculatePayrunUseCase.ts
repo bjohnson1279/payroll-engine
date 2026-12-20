@@ -1,3 +1,4 @@
+import { DateTime } from 'luxon';
 import {
   createPolicyRuleSet,
   DomainValidationError,
@@ -7,6 +8,10 @@ import {
   Timecard,
   WorkInterval,
   type AuditEntry,
+  type BonusAllocationMethod,
+  type BonusType,
+  type NondiscretionaryBonus,
+  type WorkweekHours,
   type CategoryDelta,
   type CategoryTotal,
   type HolidayPolicyConfig,
@@ -14,6 +19,7 @@ import {
   type MoneyJSON,
   type PayLedger,
   type PayStatement,
+  type PolicyDecisionDiffEntry,
   type RoundingMode,
   type StateLocalOverrideHooks,
   type WorkIntervalKind,
@@ -23,12 +29,12 @@ import {
 export const ENGINE_VERSION = '1.0.0';
 
 export const RULE_VERSIONS: Readonly<Record<string, string>> = {
-  'US-FLSA': '2026.1',
-  'US-CA': '2026.1',
-  'US-NV': '2026.1',
-  'US-AK': '2026.1',
-  'US-CO': '2026.1',
-  PR: '2026.1',
+  'US-FLSA': '2026.3',
+  'US-CA': '2026.3',
+  'US-NV': '2026.3',
+  'US-AK': '2026.3',
+  'US-CO': '2026.3',
+  PR: '2026.3',
 };
 
 export interface PayPeriodInput {
@@ -48,6 +54,18 @@ export interface PayrunTimeEntryInput {
   readonly endUtc: string;
   readonly timezone?: string;
   readonly kind: WorkIntervalKind;
+  readonly rateCode?: string;
+  readonly rateMinor?: number;
+}
+
+export interface BonusInput {
+  readonly id: string;
+  readonly amountMinor: number;
+  readonly bonusType: BonusType;
+  readonly paidOn: string;
+  readonly earnedWorkweekKeys: readonly string[];
+  readonly allocation?: BonusAllocationMethod;
+  readonly description?: string;
 }
 
 export interface CalculatePayrunInput {
@@ -65,6 +83,21 @@ export interface CalculatePayrunInput {
   readonly workweek?: Partial<WorkweekConfig>;
   readonly holiday?: Partial<HolidayPolicyConfig>;
   readonly entries: readonly PayrunTimeEntryInput[];
+  /**
+   * Entries from the previous pay period that fall in a workweek shared with this one
+   * (starting within 7 days before payPeriod.startDate). They count toward weekly/daily
+   * thresholds, consecutive-day streaks and the regular rate, but are not paid again.
+   */
+  readonly priorPeriodEntries?: readonly PayrunTimeEntryInput[];
+  /** Longest single entry accepted, in minutes (default 1440 = 24h). */
+  readonly maxIntervalMinutes?: number;
+  /** Nondiscretionary bonuses paid in this pay run. */
+  readonly bonuses?: readonly BonusInput[];
+  /**
+   * Hours of earlier workweeks a bonus was earned in (the workweekHours of the pay runs that
+   * covered them), so the bonus overtime in those weeks can be trued up.
+   */
+  readonly priorWorkweeks?: readonly WorkweekHours[];
 }
 
 export interface SerializablePayLine {
@@ -77,6 +110,12 @@ export interface SerializablePayLine {
   readonly multiplier: string;
   readonly amount: MoneyJSON;
   readonly ruleId: string;
+}
+
+export interface SerializableWorkweekHours {
+  readonly workweekKey: string;
+  readonly workedMinutes: number;
+  readonly overtime: { multiplier: string; minutes: number }[];
 }
 
 export interface PayrunCalculationOutput {
@@ -93,6 +132,7 @@ export interface PayrunCalculationOutput {
   readonly totalsByCategory: Readonly<Record<string, CategoryTotal>>;
   readonly ledger: PayLedger;
   readonly lines: readonly SerializablePayLine[];
+  readonly workweekHours: readonly SerializableWorkweekHours[];
   readonly auditTrail: readonly AuditEntry[];
 }
 
@@ -140,6 +180,7 @@ export interface PayrunDiffOutput {
   readonly workedMinutesDelta: number;
   readonly workedHoursDelta: number;
   readonly bucketDeltas: readonly BucketDeltaOutput[];
+  readonly policyDecisionDiff: readonly PolicyDecisionDiffEntry[];
   readonly beforeGrossPay: MoneyJSON;
   readonly afterGrossPay: MoneyJSON;
 }
@@ -155,6 +196,9 @@ export interface RuleCatalogEntry {
   readonly weeklyOvertimeMultiplier: string;
   readonly weeklyOvertimeRuleId: string;
   readonly consecutiveDayRule?: JurisdictionPolicy['consecutiveDayRule'];
+  readonly consecutiveHoursRule?: JurisdictionPolicy['consecutiveHoursRule'];
+  readonly minimumWage?: JurisdictionPolicy['minimumWage'];
+  readonly flatSumBonusOvertime?: JurisdictionPolicy['flatSumBonusOvertime'];
 }
 
 function serializeStatement(
@@ -185,6 +229,11 @@ function serializeStatement(
       amount: l.amount.toJSON(),
       ruleId: l.ruleId,
     })),
+    workweekHours: stmt.workweekHours.map((w) => ({
+      workweekKey: w.workweekKey,
+      workedMinutes: w.workedMinutes,
+      overtime: w.overtime.map((o) => ({ multiplier: o.multiplier, minutes: o.minutes })),
+    })),
     auditTrail: stmt.auditTrail,
   };
 }
@@ -195,7 +244,7 @@ export class CalculatePayrunUseCase {
   listRules(): readonly RuleCatalogEntry[] {
     return Object.values(JURISDICTION_PRESETS).map((preset) => ({
       id: preset.id,
-      version: RULE_VERSIONS[preset.id] ?? '2026.1',
+      version: RULE_VERSIONS[preset.id] ?? '2026.3',
       name: preset.name,
       dailyWindowMode: preset.dailyWindowMode,
       dailyOvertimeTiers: preset.dailyOvertimeTiers,
@@ -204,6 +253,9 @@ export class CalculatePayrunUseCase {
       weeklyOvertimeMultiplier: preset.weeklyOvertimeMultiplier,
       weeklyOvertimeRuleId: preset.weeklyOvertimeRuleId,
       consecutiveDayRule: preset.consecutiveDayRule,
+      consecutiveHoursRule: preset.consecutiveHoursRule,
+      minimumWage: preset.minimumWage,
+      flatSumBonusOvertime: preset.flatSumBonusOvertime,
     }));
   }
 
@@ -237,15 +289,90 @@ export class CalculatePayrunUseCase {
       overrides: input.policyOverrides,
     });
 
-    const intervals = input.entries.map((entry) =>
-      WorkInterval.create({
+    const rateByCode = new Map<string, number>();
+    if (input.rates) {
+      for (const r of input.rates) {
+        if (r.code) {
+          rateByCode.set(r.code, r.rateMinor);
+        }
+      }
+    }
+
+    const startDate = input.payPeriod.startDate;
+    const endDate = input.payPeriod.endDate;
+    const carryInEarliest = DateTime.fromISO(startDate).minus({ days: 7 }).toISODate()!;
+    const localStartDate = (entry: PayrunTimeEntryInput): string => {
+      const zone = entry.timezone ?? input.timezone;
+      const dt = DateTime.fromISO(entry.startUtc, { setZone: true }).setZone(zone);
+      if (!dt.isValid) {
+        throw new DomainValidationError(
+          `Entry "${entry.id}" has an invalid startUtc or timezone (${entry.startUtc}, ${zone})`,
+        );
+      }
+      return dt.toISODate()!;
+    };
+
+    for (const entry of input.entries) {
+      const d = localStartDate(entry);
+      if (d < startDate || d > endDate) {
+        throw new DomainValidationError(
+          `Entry "${entry.id}" starts on ${d}, outside payPeriod ${startDate}..${endDate}. ` +
+            'Hours from an earlier part of a shared workweek belong in priorPeriodEntries.',
+        );
+      }
+    }
+    for (const entry of input.priorPeriodEntries ?? []) {
+      const d = localStartDate(entry);
+      if (d >= startDate || d < carryInEarliest) {
+        throw new DomainValidationError(
+          `priorPeriodEntries "${entry.id}" starts on ${d}; carry-in entries must start between ${carryInEarliest} and the day before ${startDate}.`,
+        );
+      }
+    }
+
+    const toInterval = (entry: PayrunTimeEntryInput): WorkInterval => {
+      let hourlyRateMinor: number | undefined;
+      if (entry.rateMinor !== undefined) {
+        hourlyRateMinor = entry.rateMinor;
+      } else if (entry.rateCode !== undefined) {
+        const lookedUp = rateByCode.get(entry.rateCode);
+        if (lookedUp === undefined) {
+          throw new DomainValidationError(
+            `Unknown rateCode "${entry.rateCode}" on entry "${entry.id}"`,
+          );
+        }
+        hourlyRateMinor = lookedUp;
+      }
+
+      return WorkInterval.create({
         id: entry.id,
         startUtc: entry.startUtc,
         endUtc: entry.endUtc,
         timezone: entry.timezone ?? input.timezone,
         kind: entry.kind,
-      }),
-    );
+        hourlyRateMinor,
+      });
+    };
+
+    const intervals = input.entries.map(toInterval);
+    const carryInIntervals = (input.priorPeriodEntries ?? []).map(toInterval);
+
+    const bonuses: NondiscretionaryBonus[] = (input.bonuses ?? []).map((b) => {
+      if (b.paidOn < startDate || b.paidOn > endDate) {
+        throw new DomainValidationError(
+          `Bonus "${b.id}" paidOn ${b.paidOn} is outside payPeriod ${startDate}..${endDate}`,
+        );
+      }
+      return {
+        id: b.id,
+        amount: Money.fromMinorUnits(b.amountMinor, currency),
+        bonusType: b.bonusType,
+        paidOn: b.paidOn,
+        earnedWorkweekKeys: b.earnedWorkweekKeys,
+        allocation: b.allocation,
+        description: b.description,
+      };
+    });
 
     const timecardId =
       input.timecardId ?? `tc-${input.employeeId}-${input.payPeriod.startDate}`;
@@ -254,7 +381,11 @@ export class CalculatePayrunUseCase {
       id: timecardId,
       employeeId: input.employeeId,
       hourlyRate,
-      intervals,
+      intervals: [...intervals, ...carryInIntervals],
+      carryInIntervalIds: carryInIntervals.map((i) => i.id),
+      maxIntervalMinutes: input.maxIntervalMinutes,
+      bonuses,
+      priorWorkweeks: input.priorWorkweeks,
     });
 
     return this.engine.calculate(timecard, policy);
@@ -382,6 +513,7 @@ export class CalculatePayrunUseCase {
         ...d,
         deltaHours: Number((d.deltaMinutes / 60).toFixed(4)),
       })),
+      policyDecisionDiff: diff.policyDecisionDiff,
       beforeGrossPay: beforeStmt.grossPay.toJSON(),
       afterGrossPay: afterStmt.grossPay.toJSON(),
     };

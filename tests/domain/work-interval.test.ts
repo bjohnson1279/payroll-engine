@@ -61,4 +61,49 @@ describe('WorkInterval value object', () => {
     expect(segments[0]?.localDate).toBe('2026-03-08');
     expect(segments[0]?.durationMinutes).toBe(240);
   });
+
+  it('accepts Z and explicit numeric ±HH:MM / ±HHMM offsets and normalizes them to UTC', () => {
+    const withColonOffset = WorkInterval.create({
+      id: 'offset-colon',
+      startUtc: '2026-07-06T08:00:00-07:00',
+      endUtc: '2026-07-06T16:00:00-07:00',
+      timezone: 'America/Los_Angeles',
+      kind: 'WORKED',
+    });
+    expect(withColonOffset.startUtc).toBe('2026-07-06T15:00:00.000Z');
+    expect(withColonOffset.endUtc).toBe('2026-07-06T23:00:00.000Z');
+    expect(withColonOffset.durationMinutes()).toBe(480);
+
+    const withCompactOffset = WorkInterval.create({
+      id: 'offset-compact',
+      startUtc: '2026-07-06T09:00:00-0400',
+      endUtc: '2026-07-06T17:00:00-0400',
+      timezone: 'America/New_York',
+      kind: 'WORKED',
+    });
+    expect(withCompactOffset.startUtc).toBe('2026-07-06T13:00:00.000Z');
+    expect(withCompactOffset.endUtc).toBe('2026-07-06T21:00:00.000Z');
+  });
+
+  it('rejects offset-less local wall-clock ISO timestamps with DomainValidationError', () => {
+    expect(() =>
+      WorkInterval.create({
+        id: 'no-offset-start',
+        startUtc: '2026-12-01T09:00:00',
+        endUtc: '2026-12-01T17:00:00Z',
+        timezone: 'America/Los_Angeles',
+        kind: 'WORKED',
+      }),
+    ).toThrow(DomainValidationError);
+
+    expect(() =>
+      WorkInterval.create({
+        id: 'no-offset-end',
+        startUtc: '2026-12-01T09:00:00Z',
+        endUtc: '2026-12-01T17:00:00',
+        timezone: 'America/Los_Angeles',
+        kind: 'WORKED',
+      }),
+    ).toThrow(DomainValidationError);
+  });
 });

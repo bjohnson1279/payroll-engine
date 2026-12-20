@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CA_4X10_ALTERNATIVE_WORKWEEK,
   createPolicyRuleSet,
   Money,
   PayrollEngine,
   Timecard,
   US_CA_JURISDICTION,
   US_FLSA_JURISDICTION,
+  US_NV_JURISDICTION,
+  withAlternativeWorkweek,
   WorkInterval,
 } from '../../src/domain/index.js';
 
@@ -87,6 +90,64 @@ describe('Retroactive Punch Edit Diffs & Golden-Fixture Ledger Verification', ()
     expect(noOpDiff.hasChanges).toBe(false);
     expect(noOpDiff.grossPayDeltaMinor).toBe(0);
     expect(noOpDiff.categoryDeltas).toHaveLength(0);
+    expect(noOpDiff.policyDecisionDiff).toHaveLength(0);
+  });
+
+  it('populates policyDecisionDiff when comparing statements under different policies or jurisdictions', () => {
+    const tc = Timecard.create({
+      id: 'tc-policy-diff',
+      employeeId: 'emp-pd-1',
+      hourlyRate: Money.fromMinorUnits(1700, 'USD'),
+      intervals: [
+        WorkInterval.create({
+          id: 'mon',
+          startUtc: '2026-07-06T15:00:00Z',
+          endUtc: '2026-07-07T01:00:00Z', // 10h
+          timezone: 'America/Los_Angeles',
+          kind: 'WORKED',
+        }),
+      ],
+    });
+
+    const caStandard = createPolicyRuleSet({
+      jurisdiction: US_CA_JURISDICTION,
+      workweek: { startDayOfWeek: 1, startHourLocal: 0, timezone: 'America/Los_Angeles' },
+    });
+    const caAlt = createPolicyRuleSet({
+      jurisdiction: withAlternativeWorkweek(US_CA_JURISDICTION, CA_4X10_ALTERNATIVE_WORKWEEK),
+      workweek: { startDayOfWeek: 1, startHourLocal: 0, timezone: 'America/Los_Angeles' },
+    });
+    const nvPolicy = createPolicyRuleSet({
+      jurisdiction: US_NV_JURISDICTION,
+      workweek: { startDayOfWeek: 1, startHourLocal: 0, timezone: 'America/Los_Angeles' },
+    });
+
+    const stmtCa = engine.calculate(tc, caStandard);
+    const stmtCaAlt = engine.calculate(tc, caAlt);
+    const stmtNv = engine.calculate(tc, nvPolicy);
+
+    // Same policy -> empty policyDecisionDiff
+    expect(engine.diff(stmtCa, stmtCa).policyDecisionDiff).toEqual([]);
+
+    // CA standard -> CA 4/10 -> ADDED CA_ALT_WORKWEEK_4X10 decision
+    const altDiff = engine.diff(stmtCa, stmtCaAlt);
+    expect(altDiff.policyDecisionDiff).toHaveLength(1);
+    expect(altDiff.policyDecisionDiff[0]?.change).toBe('ADDED');
+    expect(altDiff.policyDecisionDiff[0]?.ruleId).toBe('CA_ALT_WORKWEEK_4X10');
+
+    // CA 4/10 -> NV -> REMOVED CA_ALT_WORKWEEK_4X10, ADDED NV_WAGE_THRESHOLD_1_5X_MIN_WAGE
+    const jurisDiff = engine.diff(stmtCaAlt, stmtNv);
+    expect(jurisDiff.policyDecisionDiff).toHaveLength(2);
+    expect(
+      jurisDiff.policyDecisionDiff.some(
+        (d) => d.change === 'REMOVED' && d.ruleId === 'CA_ALT_WORKWEEK_4X10',
+      ),
+    ).toBe(true);
+    expect(
+      jurisDiff.policyDecisionDiff.some(
+        (d) => d.change === 'ADDED' && d.ruleId === 'NV_WAGE_THRESHOLD_1_5X_MIN_WAGE',
+      ),
+    ).toBe(true);
   });
 
   it('golden fixture: emits itemized PayLedger and full AuditEntry metadata for FLSA holiday credit offset', () => {

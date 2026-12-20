@@ -1,0 +1,39 @@
+{
+  "name": "nv-rolling-24h-overlap",
+  "description": "US-NV: Rolling 24-hour workday overlap for hourly wage below 1.5x NV min wage ($16/hr < $18/hr)",
+  "input": {
+    "timecardId": "tc-fixture-nv-1",
+    "employeeId": "emp-fixture-nv-1",
+    "payPeriod": {
+      "startDate": "2026-07-06",
+      "endDate": "2026-07-12"
+    },
+    "timezone": "America/Los_Angeles",
+    "currency": "USD",
+    "roundingMode": "HALF_EVEN",
+    "baseRateMinor": 1600,
+    "jurisdictionCode": "US-NV",
+    "workweek": {
+      "startDayOfWeek": 1,
+      "startHourLocal": 0,
+      "timezone": "America/Los_Angeles"
+    },
+    "entries": [
+      { "id": "nv-shift-1", "startUtc": "2026-07-06T15:00:00Z", "endUtc": "2026-07-06T23:00:00Z", "kind": "WORKED" },
+      { "id": "nv-shift-2", "startUtc": "2026-07-07T13:00:00Z", "endUtc": "2026-07-07T21:00:00Z", "kind": "WORKED" }
+    ]
+  },
+  "expected": {
+    "grossPayMinor": 27200,
+    "totalWorkedMinutes": 960,
+    "totalUnworkedHolidayMinutes": 0,
+    "totalsByCategory": {
+      "REGULAR": { "minutes": 840, "amountMinor": 22400 },
+      "OVERTIME_DAILY": { "minutes": 120, "amountMinor": 4800 }
+    },
+    "requiredRuleIds": [
+      "NV_WAGE_THRESHOLD_1_5X_MIN_WAGE",
+      "NV_ROLLING_24H_OT_8H"
+    ]
+  }
+}

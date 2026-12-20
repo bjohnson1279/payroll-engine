@@ -1,33 +1,69 @@
 # Compliance Notes & Legal Disclaimer
 
+> **Statutory Baseline Year / Last Reviewed:** `2026 Baseline — Last Reviewed: December 2026`
+>
 > **IMPORTANT DISCLAIMER:** The jurisdiction presets, policy evaluators, and calculation rules in this repository (`US-FLSA`, `US-CA`, `US-NV`, `US-AK`, `US-CO`, `PR`, holiday credit rules, and override hooks) are **configurable engineering models** intended for software architecture, domain-driven design, and automated testing. **They do not constitute legal, tax, accounting, or payroll compliance advice.**
 >
 > Wage-and-hour laws change frequently and depend on employer size, industry, collective bargaining agreements (CBAs), employee exempt/non-exempt classification, local ordinances, and administrative guidance. Before using any payroll calculation logic in production, consult qualified employment counsel and a certified payroll professional.
 
 ## Modeling Scope & Key Assumptions
 
-1. **US Federal FLSA (`US-FLSA`)**
-   - Models the baseline 40-hour workweek 1.5x overtime threshold for non-exempt hourly employees.
+1. **US Federal FLSA (`US-FLSA`) & Multi-Rate Regular Rate**
+   - Models the baseline 40-hour workweek 1.5x overtime threshold for non-exempt hourly employees, enforced independently per workweek (no cross-week averaging across biweekly pay periods).
    - Excludes unworked holiday and PTO hours from overtime hour accumulation by default (`unworkedHolidayCountsTowardOvertime: false`, `ptoCountsTowardOvertime: false`).
-   - Does **not** automatically compute weighted-average regular rates for multiple pay rates, nondiscretionary bonuses, piece-rate work, tip credits, or fluctuating workweek arrangements unless extended.
+   - Implements **FLSA 29 CFR §778.115 multi-rate weighted-average regular rate** per workweek when shifts carry distinct hourly rates (`WorkInterval.hourlyRateMinor` / `rateCode`), and optionally includes unworked holiday pay in the regular-rate numerator when `unworkedHolidayIncludedInRegularRate: true`. Emits a `WEIGHTED_AVERAGE_REGULAR_RATE` `POLICY_DECISION` audit entry whenever blended regular-rate pricing applies.
+   - **Nondiscretionary bonuses (29 CFR §778.208-.210):** a bonus passed in `bonuses` is paid as a `NONDISCRETIONARY_BONUS` line and included in the regular rate of every workweek listed in `earnedWorkweekKeys`. The extra overtime it creates is paid as `BONUS_OVERTIME_TRUE_UP` lines: allocated bonus / all hours worked in the week x (multiplier - 1) per overtime hour. Because the overtime premium is linear in the regular rate, this equals recomputing the week with the bonus in the numerator.
+     - A bonus earned over several weeks is spread equally per week (`EQUAL_PER_WEEK`, default) or per hour worked (`EQUAL_PER_HOUR`), per §778.209(b). Weeks that fall before this pay run are trued up retroactively.
+     - The engine stores nothing, so the caller supplies earlier weeks in `priorWorkweeks`. Every statement returns `workweekHours` for exactly this purpose; for a workweek split across two pay periods, use the later statement, which includes the carry-in hours. A bonus week with no hours supplied is rejected rather than silently skipped.
+     - Not modeled: discretionary bonuses and gifts (excluded from the regular rate, so not passed in), bonuses computed as a percentage of total earnings including overtime (§778.210, which already satisfy overtime), and crediting the true-up against remaining `OFFSET_WEEKLY_OT` holiday premium (the true-up is always paid in full).
+   - Does **not** automatically model piece-rate work, tip credits, or fluctuating workweek arrangements unless extended.
    - Supports configurable `StateLocalOverrideHooks` and `EmployerCoverageOverride` for layering state, municipal, or CBA rules on top of the federal baseline.
 
 2. **California (`US-CA`)**
-   - Models daily 1.5x (>8h), daily 2.0x (>12h), weekly 1.5x (>40h straight-time without pyramiding), and 7th consecutive workday in a workweek (1.5x up to 8h, 2.0x above 8h), including an illustrative small-schedule exemption (`<= 30h/week` and `<= 6h/day`, modeled after Labor Code §556).
-   - Supports `AlternativeWorkweekConfig` (e.g., `CA_4X10_ALTERNATIVE_WORKWEEK`) for approved 4/10 schedules (10h straight-time, >10h 1.5x, >12h 2.0x). Actual California alternative workweek schedules require formal secret-ballot employee elections and DLSE filing under applicable IWC Wage Orders.
+   - Models daily 1.5x (>8h), daily 2.0x (>12h), weekly 1.5x (>40h straight-time without pyramiding), and 7th consecutive workday in a workweek (1.5x up to 8h, 2.0x above 8h), including an illustrative small-schedule exemption (`<= 30h/week` and `<= 6h/day`, modeled after Labor Code §556). The 7th-day streak resets cleanly at each workweek boundary.
+   - Supports `AlternativeWorkweekConfig` (`CA_4X10_ALTERNATIVE_WORKWEEK`) for approved 4/10 schedules:
+     - Scheduled workdays: up to 10h straight-time, >10h to 12h at 1.5x, >12h at 2.0x.
+     - **Unscheduled workday tier rules:** Supports both count-based (`scheduledWorkdaysPerWeek: 4`) and explicit weekday schedules (`scheduledDaysOfWeek: [1, 2, 3, 4]`), applying `unscheduledDayTiers` (1.5x for the first 8h via `CA_ALT_WORKWEEK_UNSCHEDULED_DAY_OT_8H` and 2.0x after 8h via `CA_ALT_WORKWEEK_UNSCHEDULED_DAY_DT_OVER_8H`) without pyramiding into weekly OT.
+     - Actual California alternative workweek schedules require formal secret-ballot employee elections and DLSE filing under applicable IWC Wage Orders.
+   - **Flat-sum bonuses** (`bonusType: 'FLAT_SUM'`) follow *Alvarado v. Dart Container* (Cal. 2018), rule `CA_ALVARADO_FLAT_SUM_BONUS`: the bonus is divided by non-overtime hours only and paid at the full overtime multiplier (1.5x or 2.0x) on overtime hours. Production bonuses use the FLSA method. If a week has no non-overtime hours, the FLSA method is used and the audit entry says so. For a multi-week flat-sum bonus allocated `EQUAL_PER_HOUR`, the split between weeks is by all worked hours. Disable with the `flatSumBonusOvertime: null` override.
    - Does not model meal/rest break premiums, split-shift premiums, reporting-time pay, or industry-specific Wage Order exceptions.
 
 3. **Nevada (`US-NV`)**
-   - Models the statutory wage-threshold eligibility gate (`regularRate < 1.5 * minWage`) using an illustrative `$12.00/hr` minimum wage (`$18.00/hr` threshold). Employers must keep `minWageHourlyMinor` synchronized with current Nevada statutory rates and applicable health-benefit rules.
+   - Models the statutory wage-threshold eligibility gate (`regularRate < 1.5 * minWage`) using an illustrative 2026 baseline `$12.00/hr` minimum wage (`$18.00/hr` threshold). Employers must keep `minWageHourlyMinor` synchronized with current Nevada statutory rates and applicable health-benefit rules.
    - Supports both `ROLLING_24H` shift-anchored workday windows (default) and a `CALENDAR_WORKDAY` midnight-reset toggle (`withMidnightResetToggle`).
    - Supports `NV_4X10_ALTERNATIVE_WORKWEEK` for mutual 4/10 schedule agreements (modeled after NRS 608.018(2)(b)).
 
 4. **Alaska (`US-AK`), Colorado (`US-CO`), and Puerto Rico (`PR`)**
    - `US-AK`: Models 8h/day 1.5x and 40h/week 1.5x, with optional `EmployerCoverageOverride` for small-employer thresholds (e.g., `< 4` employees).
-   - `US-CO`: Models COMPS Order 12h/day 1.5x and 40h/week 1.5x. (Consecutive-hour shifts spanning midnight and rest/meal period rules may require additional configuration.)
+   - `US-CO`: Models COMPS Order 12h/day 1.5x, 40h/week 1.5x, and 1.5x after 12 consecutive hours regardless of workday or midnight boundaries (`CO_CONSECUTIVE_12H_OT`, Rule 4.1.1). Gaps of up to 60 minutes between entries (`breakToleranceMinutes`, e.g. a duty-free meal period) are not counted but do not break the run; longer gaps start a new run. Hours already at a daily premium are not paid twice. Rest/meal period premium rules are not modeled.
    - `PR`: Models 8h/day 1.5x, 40h/week 1.5x, and 7th consecutive rest-day 1.5x (legacy pre-2017 hire 2.0x tiers can be configured via `applyJurisdictionOverrides`).
 
 5. **Holiday & Premium Pay Credit Rules**
    - Holiday pay is generally a matter of employer policy or CBA rather than federal mandate.
    - `NON_PYRAMIDING`, `OFFSET_WEEKLY_OT` (modeled after FLSA §7(e)(6) / §7(h) creditable extra compensation at `>= 1.5x`), and `STACK` modes are explicitly configurable and produce itemized `PayLedger` and `AuditEntry` traces.
-   - In `OFFSET_WEEKLY_OT` mode, the credit offset is capped at the weekly overtime premium owed so extra holiday compensation is never clawed back below zero overtime premium.
+   - In `OFFSET_WEEKLY_OT` mode:
+     - By default, qualifying worked-holiday premiums credit only against `OVERTIME_WEEKLY`.
+     - Optional flags `creditAgainstDailyOvertime` and `creditAgainstSeventhDayOvertime` (both default `false`) allow qualifying worked-holiday premiums to credit against `OVERTIME_DAILY`/`DOUBLE_TIME_DAILY` and `OVERTIME_7TH_DAY`/`DOUBLE_TIME_7TH_DAY` in the same workweek.
+     - In multi-rate workweeks, extra OT premiums are computed using the workweek's exact `Decimal` weighted-average regular rate.
+     - The credit offset is always capped at the eligible overtime premium owed so total pay never drops below straight-time for actual hours worked.
+   - Worked-holiday hours that are also overtime hours (e.g. a holiday worked after hour 40) keep the holiday premium, so pay does not depend on where in the week the holiday falls:
+     - `STACK` (and non-creditable premiums or categories under `OFFSET_WEEKLY_OT`) pays both premiums (`HOLIDAY_WORKED_PREMIUM_STACKED_OT`, multiplier = holiday + OT − 1).
+     - `OFFSET_WEEKLY_OT` with a creditable (`>= 1.5x`) premium pays the higher of the two (`HOLIDAY_WORKED_PREMIUM_ABSORBS_OT`); only the premium left over after covering those hours' own overtime is credited against other overtime.
+   - A worked-holiday premium below 1.5x is not excludable under FLSA §7(e)(6)/(7), so it is included in the workweek's weighted-average regular rate.
+
+6. **Pay Periods & Shared Workweeks**
+   - Every `entries` item must start (local date) within `payPeriod`.
+   - When a pay period begins mid-workweek, earlier hours from that workweek go in `priorPeriodEntries` (starting within 7 days before `payPeriod.startDate`). They count toward daily/weekly thresholds, consecutive-day streaks and the regular rate, but produce no pay lines.
+   - In `ROLLING_24H` mode, a shift crossing the workweek start is split so each hour counts in the workweek in which it was worked.
+
+7. **Minimum Wage Floor**
+   - Every preset carries a dated `minimumWage` schedule (illustrative 2026 baseline: FLSA $7.25, CA $16.90, NV $12.00, AK $13.00 then $14.00 from 2026-07-01 and $15.00 from 2027-07-01, CO $15.16, PR $10.50). The rate in effect on each worked hour's local date applies.
+   - Any worked hour paid below the floor (base rate or shift-specific rate) rejects the payrun with a `DomainValidationError` (`422` over HTTP). The check is per hour, not averaged across the workweek, which is the stricter state-law standard; FLSA alone allows workweek averaging.
+   - City and county ordinances (e.g. Denver, San Francisco, Los Angeles) are not built in: supply them with `policyOverrides.minimumWage`, which replaces the preset schedule. `minimumWage: null` disables the check (e.g. for tipped employees, since tip credits are not modeled).
+
+8. **Input Safeguards**
+   - Intervals of any kind (`WORKED`, `PTO`, `UNWORKED_HOLIDAY`) may not overlap, so the same minutes are never paid twice. Back-to-back intervals are allowed.
+   - A single interval longer than `maxIntervalMinutes` (default 1440 = 24h) is rejected as a likely missed clock-out.
+
+9. **Timestamp & Timezone Precision**
+   - `WorkInterval.create` requires explicit ISO-8601 UTC (`Z`/`z`) or numeric offset (`±HH:MM` / `±HHMM`) designators on `startUtc` and `endUtc`, rejecting ambiguous offset-less local wall-clock strings with a `DomainValidationError` (`422` over HTTP).

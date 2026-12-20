@@ -3,7 +3,11 @@ import { DateTime } from 'luxon';
 import type { PayCategory } from '../types.js';
 import type { Timecard } from '../entities/Timecard.js';
 import type { AuditEntry } from '../value-objects/AuditEntry.js';
-import type { OvertimeTier, PolicyConfig } from '../value-objects/PolicyConfig.js';
+import type {
+  ConsecutiveHoursRule,
+  OvertimeTier,
+  PolicyConfig,
+} from '../value-objects/PolicyConfig.js';
 import { WorkdaySegmenter, type SegmentedWorkItem } from './WorkdaySegmenter.js';
 
 export interface ClassifiedSlice {
@@ -17,6 +21,18 @@ export interface ClassifiedSlice {
   readonly multiplier: string;
   readonly ruleId: string;
   readonly isHolidayDate: boolean;
+  readonly hourlyRateMinor?: number;
+  /**
+   * Set on HOLIDAY_WORKED slices that are also overtime hours under STACK mode: the
+   * overtime multiplier whose premium is stacked on top of the holiday premium
+   * (`multiplier` = holiday + overtime - 1).
+   */
+  readonly stackedOvertimeMultiplier?: string;
+  /**
+   * Set on HOLIDAY_WORKED slices that are also overtime hours under OFFSET_WEEKLY_OT mode:
+   * the overtime multiplier already satisfied by the (creditable, >= 1.5x) holiday premium.
+   */
+  readonly absorbedOvertimeMultiplier?: string;
 }
 
 export interface ClassificationResult {
@@ -146,17 +162,21 @@ export class OvertimeClassifier {
       });
     }
 
-    // 4. Determine 7th consecutive workday dates per workweek (if configured)
+    // 4. Determine 7th consecutive workday dates and unscheduled alternative-workweek dates per workweek
     const consecutiveDayTargets = this.resolveConsecutiveDayTargets(
       segments,
       policy,
       auditEntries,
     );
+    const unscheduledAltDayTargets = dailyOvertimeSuppressed
+      ? new Set<string>()
+      : this.resolveUnscheduledAltWorkweekDates(segments, policy, auditEntries);
 
-    // 5. Classify daily / 7th-day / non-worked segments
+    // 5. Classify daily / 7th-day / unscheduled-alt-day / non-worked segments
     const dailyClassified: ClassifiedSlice[] = [];
     const windowAccumulatedMinutes = new Map<string, number>();
     const seventhDayAccumulatedMinutes = new Map<string, number>();
+    const unscheduledAltAccumulatedMinutes = new Map<string, number>();
 
     for (const seg of segments) {
       if (seg.kind === 'UNWORKED_HOLIDAY') {
@@ -171,6 +191,7 @@ export class OvertimeClassifier {
           multiplier: '1.0',
           ruleId: 'HOLIDAY_UNWORKED_PAY',
           isHolidayDate: true,
+          hourlyRateMinor: seg.hourlyRateMinor,
         });
         continue;
       }
@@ -187,6 +208,7 @@ export class OvertimeClassifier {
           multiplier: '1.0',
           ruleId: 'PTO_UNWORKED_PAY',
           isHolidayDate: seg.isHolidayDate,
+          hourlyRateMinor: seg.hourlyRateMinor,
         });
         continue;
       }
@@ -203,6 +225,20 @@ export class OvertimeClassifier {
         continue;
       }
 
+      if (
+        unscheduledAltDayTargets.has(dayKey) &&
+        jurisdiction.alternativeWorkweek?.unscheduledDayTiers?.length
+      ) {
+        const prevMins = unscheduledAltAccumulatedMinutes.get(dayKey) ?? 0;
+        const tiers = [...jurisdiction.alternativeWorkweek.unscheduledDayTiers].sort(
+          (a, b) => a.afterMinutes - b.afterMinutes,
+        );
+        const slices = this.applyTiersToSegment(seg, prevMins, tiers);
+        dailyClassified.push(...slices);
+        unscheduledAltAccumulatedMinutes.set(dayKey, prevMins + seg.minutes);
+        continue;
+      }
+
       // Standard workday (or rolling 24h window) daily tier classification
       const prevWindowMins = windowAccumulatedMinutes.get(seg.workdayWindowKey) ?? 0;
       const slices = this.applyTiersToSegment(seg, prevWindowMins, effectiveDailyTiers);
@@ -210,12 +246,18 @@ export class OvertimeClassifier {
       windowAccumulatedMinutes.set(seg.workdayWindowKey, prevWindowMins + seg.minutes);
     }
 
+    // 5b. Consecutive-hours overtime across workday boundaries (e.g., CO COMPS > 12 consecutive hours)
+    const consecutiveRule = dailyOvertimeSuppressed ? undefined : jurisdiction.consecutiveHoursRule;
+    const afterConsecutive = consecutiveRule
+      ? this.applyConsecutiveHoursRule(dailyClassified, consecutiveRule, auditEntries)
+      : dailyClassified;
+
     // 6. Apply weekly straight-time overtime cap without pyramiding daily/7th-day OT
     const finalSlices: ClassifiedSlice[] = [];
     const weeklyStraightTimeMinutes = new Map<string, number>();
     const workedHolidayAtPremium = new Decimal(holiday.workedHolidayMultiplier).gte('1.5');
 
-    for (const slice of dailyClassified) {
+    for (const slice of afterConsecutive) {
       if (slice.category === 'HOLIDAY_UNWORKED') {
         if (holiday.unworkedHolidayCountsTowardOvertime) {
           const prev = weeklyStraightTimeMinutes.get(slice.workweekKey) ?? 0;
@@ -289,6 +331,92 @@ export class OvertimeClassifier {
       slices: finalSlices,
       auditEntries,
     };
+  }
+
+  /**
+   * Reclassifies straight-time minutes worked beyond `afterMinutes` in one consecutive run of
+   * work as overtime, regardless of calendar-day or workday boundaries. Gaps up to
+   * `breakToleranceMinutes` (e.g., a duty-free meal period) do not break the run and are not
+   * counted. Minutes already at a daily/7th-day premium are left as they are.
+   */
+  private applyConsecutiveHoursRule(
+    slices: readonly ClassifiedSlice[],
+    rule: ConsecutiveHoursRule,
+    auditEntries: Omit<AuditEntry, 'sequence'>[],
+  ): ClassifiedSlice[] {
+    const isWorked = (s: ClassifiedSlice): boolean =>
+      s.category !== 'HOLIDAY_UNWORKED' && s.category !== 'PTO';
+    const order = slices
+      .map((slice, index) => ({ slice, index }))
+      .filter(({ slice }) => isWorked(slice))
+      .sort(
+        (a, b) =>
+          a.slice.startUtcMillis - b.slice.startUtcMillis ||
+          a.slice.endUtcMillis - b.slice.endUtcMillis ||
+          a.index - b.index,
+      );
+
+    const replacements = new Map<number, ClassifiedSlice[]>();
+    const triggered = new Map<string, { workweekKey: string; localDate: string; minutes: number }>();
+    let runMinutes = 0;
+    let prevEnd: number | undefined;
+
+    for (const { slice, index } of order) {
+      if (
+        prevEnd === undefined ||
+        slice.startUtcMillis - prevEnd > rule.breakToleranceMinutes * 60_000
+      ) {
+        runMinutes = 0;
+      }
+      const before = runMinutes;
+      runMinutes += slice.minutes;
+      prevEnd = Math.max(prevEnd ?? slice.endUtcMillis, slice.endUtcMillis);
+
+      if (slice.category !== 'REGULAR' || runMinutes <= rule.afterMinutes) continue;
+
+      const straightMinutes = Math.max(0, rule.afterMinutes - before);
+      const otMinutes = slice.minutes - straightMinutes;
+      const splitUtc = slice.startUtcMillis + straightMinutes * 60_000;
+      const parts: ClassifiedSlice[] = [];
+      if (straightMinutes > 0) {
+        parts.push({ ...slice, endUtcMillis: splitUtc, minutes: straightMinutes });
+      }
+      parts.push({
+        ...slice,
+        startUtcMillis: splitUtc,
+        minutes: otMinutes,
+        category: rule.category,
+        multiplier: rule.multiplier,
+        ruleId: rule.ruleId,
+      });
+      replacements.set(index, parts);
+
+      const key = `${slice.workweekKey}::${slice.localDate}`;
+      const t = triggered.get(key);
+      if (t) {
+        t.minutes += otMinutes;
+      } else {
+        triggered.set(key, {
+          workweekKey: slice.workweekKey,
+          localDate: slice.localDate,
+          minutes: otMinutes,
+        });
+      }
+    }
+
+    for (const [, t] of [...triggered.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+      auditEntries.push({
+        ruleId: rule.ruleId,
+        category: 'POLICY_DECISION',
+        workweekKey: t.workweekKey,
+        localDate: t.localDate,
+        explanation: `Consecutive-hours overtime: ${t.minutes / 60}h on ${t.localDate} worked after ${rule.afterMinutes / 60} consecutive hours, paid at ${rule.multiplier}x.`,
+        metadata: { overtimeMinutes: t.minutes, afterMinutes: rule.afterMinutes },
+      });
+    }
+
+    if (replacements.size === 0) return [...slices];
+    return slices.flatMap((slice, index) => replacements.get(index) ?? [slice]);
   }
 
   private resolveConsecutiveDayTargets(
@@ -384,6 +512,72 @@ export class OvertimeClassifier {
     return targets;
   }
 
+  private resolveUnscheduledAltWorkweekDates(
+    segments: readonly SegmentedWorkItem[],
+    policy: PolicyConfig,
+    auditEntries: Omit<AuditEntry, 'sequence'>[],
+  ): Set<string> {
+    const targets = new Set<string>();
+    const alt = policy.jurisdiction.alternativeWorkweek;
+    if (!alt?.enabled || !alt.unscheduledDayTiers?.length) {
+      return targets;
+    }
+
+    const weekDates = new Map<string, Set<string>>();
+    for (const seg of segments) {
+      if (seg.kind !== 'WORKED' || seg.minutes <= 0) continue;
+      let dates = weekDates.get(seg.workweekKey);
+      if (!dates) {
+        dates = new Set<string>();
+        weekDates.set(seg.workweekKey, dates);
+      }
+      dates.add(seg.localDate);
+    }
+
+    const scheduledWeekdaySet = alt.scheduledDaysOfWeek
+      ? new Set(alt.scheduledDaysOfWeek)
+      : undefined;
+
+    for (const [workweekKey, dateSet] of weekDates.entries()) {
+      const sortedDates = [...dateSet].sort();
+      const unscheduledDates: string[] = [];
+
+      if (scheduledWeekdaySet) {
+        for (const date of sortedDates) {
+          const weekday = DateTime.fromISO(date).weekday;
+          if (!scheduledWeekdaySet.has(weekday)) {
+            unscheduledDates.push(date);
+          }
+        }
+      } else if (alt.scheduledWorkdaysPerWeek !== undefined) {
+        for (let i = alt.scheduledWorkdaysPerWeek; i < sortedDates.length; i++) {
+          unscheduledDates.push(sortedDates[i]!);
+        }
+      }
+
+      if (unscheduledDates.length === 0) continue;
+
+      for (const date of unscheduledDates) {
+        targets.add(`${workweekKey}::${date}`);
+      }
+
+      auditEntries.push({
+        ruleId: alt.ruleId,
+        category: 'POLICY_DECISION',
+        workweekKey,
+        localDate: unscheduledDates[0],
+        explanation: `Alternative workweek unscheduled-day overtime triggered for ${unscheduledDates.join(', ')}.`,
+        metadata: {
+          unscheduledDates,
+          scheduledWorkdaysPerWeek: alt.scheduledWorkdaysPerWeek,
+          scheduledDaysOfWeek: alt.scheduledDaysOfWeek,
+        },
+      });
+    }
+
+    return targets;
+  }
+
   private applyTiersToSegment(
     seg: SegmentedWorkItem,
     priorMinutes: number,
@@ -402,6 +596,7 @@ export class OvertimeClassifier {
           multiplier: '1.0',
           ruleId: 'REGULAR_STRAIGHT_TIME',
           isHolidayDate: seg.isHolidayDate,
+          hourlyRateMinor: seg.hourlyRateMinor,
         },
       ];
     }
@@ -464,6 +659,7 @@ export class OvertimeClassifier {
         multiplier: band.multiplier,
         ruleId: band.ruleId,
         isHolidayDate: seg.isHolidayDate,
+        hourlyRateMinor: seg.hourlyRateMinor,
       });
     }
 

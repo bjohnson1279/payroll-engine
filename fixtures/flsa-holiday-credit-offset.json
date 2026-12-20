@@ -1,0 +1,51 @@
+{
+  "name": "flsa-holiday-credit-offset",
+  "description": "US-FLSA: Worked holiday at 2.0x with FLSA §7(e)(6)/§7(h) OFFSET_WEEKLY_OT crediting against weekly >40h overtime",
+  "input": {
+    "timecardId": "tc-fixture-flsa-hol-1",
+    "employeeId": "emp-fixture-flsa-1",
+    "payPeriod": {
+      "startDate": "2026-07-06",
+      "endDate": "2026-07-12"
+    },
+    "timezone": "America/New_York",
+    "currency": "USD",
+    "roundingMode": "HALF_EVEN",
+    "baseRateMinor": 2500,
+    "jurisdictionCode": "US-FLSA",
+    "workweek": {
+      "startDayOfWeek": 1,
+      "startHourLocal": 0,
+      "timezone": "America/New_York"
+    },
+    "holiday": {
+      "holidayDates": ["2026-07-06"],
+      "unworkedHolidayCountsTowardOvertime": false,
+      "unworkedHolidayIncludedInRegularRate": false,
+      "workedHolidayMultiplier": "2.0",
+      "creditMode": "OFFSET_WEEKLY_OT"
+    },
+    "entries": [
+      { "id": "mon-hol", "startUtc": "2026-07-06T13:00:00Z", "endUtc": "2026-07-06T21:00:00Z", "kind": "WORKED" },
+      { "id": "tue-10h", "startUtc": "2026-07-07T13:00:00Z", "endUtc": "2026-07-07T23:00:00Z", "kind": "WORKED" },
+      { "id": "wed-10h", "startUtc": "2026-07-08T13:00:00Z", "endUtc": "2026-07-08T23:00:00Z", "kind": "WORKED" },
+      { "id": "thu-10h", "startUtc": "2026-07-09T13:00:00Z", "endUtc": "2026-07-09T23:00:00Z", "kind": "WORKED" },
+      { "id": "fri-8h",  "startUtc": "2026-07-10T13:00:00Z", "endUtc": "2026-07-10T21:00:00Z", "kind": "WORKED" }
+    ]
+  },
+  "expected": {
+    "grossPayMinor": 135000,
+    "totalWorkedMinutes": 2760,
+    "totalUnworkedHolidayMinutes": 0,
+    "totalsByCategory": {
+      "HOLIDAY_WORKED": { "minutes": 480, "amountMinor": 40000 },
+      "REGULAR": { "minutes": 1920, "amountMinor": 80000 },
+      "OVERTIME_WEEKLY": { "minutes": 360, "amountMinor": 22500 },
+      "HOLIDAY_CREDIT_OFFSET": { "minutes": 360, "amountMinor": -7500 }
+    },
+    "requiredRuleIds": [
+      "FLSA_WEEKLY_OT_40H",
+      "FLSA_7E6_7H_HOLIDAY_CREDIT_OFFSET"
+    ]
+  }
+}

@@ -16,6 +16,8 @@ export const PayCategorySchema = z.enum([
   'HOLIDAY_WORKED',
   'HOLIDAY_CREDIT_OFFSET',
   'PTO',
+  'NONDISCRETIONARY_BONUS',
+  'BONUS_OVERTIME_TRUE_UP',
 ]);
 
 export const RoundingModeSchema = z.enum(['HALF_EVEN', 'HALF_UP']);
@@ -40,6 +42,47 @@ export const TimeEntrySchema = z.object({
   endUtc: z.string().min(1),
   timezone: z.string().min(1).optional(),
   kind: WorkIntervalKindSchema,
+  rateCode: z.string().min(1).optional(),
+  rateMinor: z.number().int().nonnegative().optional(),
+});
+
+export const BonusSchema = z.object({
+  id: z.string().min(1),
+  amountMinor: z.number().int().positive(),
+  bonusType: z
+    .enum(['FLAT_SUM', 'PRODUCTION'])
+    .describe(
+      'FLAT_SUM: fixed amount (attendance, safety, retention). PRODUCTION: varies with output or earnings. Only changes the result where the jurisdiction has a flat-sum rule (US-CA).',
+    ),
+  paidOn: z.string().regex(ISO_DATE_REGEX, 'Must be YYYY-MM-DD').describe('Date the bonus is paid; must fall in payPeriod.'),
+  earnedWorkweekKeys: z
+    .array(z.string().regex(ISO_DATE_REGEX, 'Must be YYYY-MM-DD'))
+    .min(1)
+    .describe(
+      'Workweeks (local start date of each workweek) the bonus was earned over. Weeks outside this pay run must be supplied in priorWorkweeks.',
+    ),
+  allocation: z
+    .enum(['EQUAL_PER_WEEK', 'EQUAL_PER_HOUR'])
+    .optional()
+    .describe('How the bonus is spread over its workweeks (29 CFR 778.209(b)). Default EQUAL_PER_WEEK.'),
+  description: z.string().optional(),
+});
+
+export const WorkweekHoursSchema = z.object({
+  workweekKey: z.string().regex(ISO_DATE_REGEX, 'Must be YYYY-MM-DD'),
+  workedMinutes: z.number().int().nonnegative(),
+  overtime: z.array(
+    z.object({
+      multiplier: z.string().regex(DECIMAL_STRING_REGEX, 'Must be a decimal string'),
+      minutes: z.number().int().nonnegative(),
+    }),
+  ),
+});
+
+export const FlatSumBonusOvertimeSchema = z.object({
+  method: z.literal('NON_OVERTIME_HOURS_FULL_MULTIPLIER'),
+  ruleId: z.string().min(1),
+  description: z.string().optional(),
 });
 
 export const OvertimeTierSchema = z.object({
@@ -63,11 +106,34 @@ export const ConsecutiveDayRuleSchema = z.object({
   ruleId: z.string().min(1),
 });
 
+export const ConsecutiveHoursRuleSchema = z.object({
+  afterMinutes: z.number().int().positive(),
+  multiplier: z.string().regex(DECIMAL_STRING_REGEX),
+  category: PayCategorySchema,
+  ruleId: z.string().min(1),
+  breakToleranceMinutes: z.number().int().nonnegative(),
+});
+
+export const MinimumWageRuleSchema = z.object({
+  schedule: z
+    .array(
+      z.object({
+        effectiveDate: z.string().regex(ISO_DATE_REGEX),
+        hourlyMinor: z.number().int().nonnegative(),
+      }),
+    )
+    .min(1),
+  ruleId: z.string().min(1),
+  description: z.string().optional(),
+});
+
 export const AlternativeWorkweekSchema = z.object({
   enabled: z.boolean(),
   dailyStraightTimeLimitMinutes: z.number().int().positive(),
   dailyDoubleTimeThresholdMinutes: z.number().int().positive().optional(),
   scheduledWorkdaysPerWeek: z.number().int().min(1).max(7).optional(),
+  scheduledDaysOfWeek: z.array(z.number().int().min(1).max(7)).min(1).max(7).optional(),
+  unscheduledDayTiers: z.array(OvertimeTierSchema).min(1).optional(),
   ruleId: z.string().min(1),
   description: z.string().optional(),
 });
@@ -91,8 +157,17 @@ export const PolicyOverridesSchema = z.object({
   weeklyOvertimeMultiplier: z.string().regex(DECIMAL_STRING_REGEX).optional(),
   weeklyOvertimeRuleId: z.string().min(1).optional(),
   consecutiveDayRule: ConsecutiveDayRuleSchema.nullable().optional(),
+  consecutiveHoursRule: ConsecutiveHoursRuleSchema.nullable().optional(),
   alternativeWorkweek: AlternativeWorkweekSchema.nullable().optional(),
   employerCoverage: EmployerCoverageOverrideSchema.nullable().optional(),
+  minimumWage: MinimumWageRuleSchema.nullable()
+    .optional()
+    .describe(
+      'Replace the jurisdiction minimum wage (e.g., a higher local ordinance), or null to disable the check.',
+    ),
+  flatSumBonusOvertime: FlatSumBonusOvertimeSchema.nullable()
+    .optional()
+    .describe('Replace the flat-sum bonus overtime rule, or null to use the FLSA method.'),
 });
 
 export const WorkweekConfigSchema = z.object({
@@ -109,6 +184,8 @@ export const HolidayPolicySchema = z.object({
   workedHolidayMultiplier: z.string().regex(DECIMAL_STRING_REGEX).optional(),
   creditMode: HolidayCreditModeSchema.optional(),
   creditTowardOvertime: z.boolean().optional(),
+  creditAgainstDailyOvertime: z.boolean().optional(),
+  creditAgainstSeventhDayOvertime: z.boolean().optional(),
 });
 
 export const CalculatePayrunRequestSchema = z
@@ -127,6 +204,32 @@ export const CalculatePayrunRequestSchema = z
     workweek: WorkweekConfigSchema.optional(),
     holiday: HolidayPolicySchema.optional(),
     entries: z.array(TimeEntrySchema),
+    priorPeriodEntries: z
+      .array(TimeEntrySchema)
+      .optional()
+      .describe(
+        'Prior-period entries in a workweek shared with this pay period (starting within 7 days before payPeriod.startDate). Counted toward overtime thresholds and the regular rate but not paid again.',
+      ),
+    maxIntervalMinutes: z
+      .number()
+      .int()
+      .positive()
+      .optional()
+      .describe(
+        'Longest single entry accepted, in minutes (default 1440 = 24h). Longer entries are rejected as likely missed clock-outs.',
+      ),
+    bonuses: z
+      .array(BonusSchema)
+      .optional()
+      .describe(
+        'Nondiscretionary bonuses paid in this pay run. Each is included in the regular rate of the workweeks it was earned in, and the extra overtime it creates is paid as BONUS_OVERTIME_TRUE_UP lines.',
+      ),
+    priorWorkweeks: z
+      .array(WorkweekHoursSchema)
+      .optional()
+      .describe(
+        "Hours of earlier workweeks a bonus was earned in, for the overtime true-up. Pass back the workweekHours of the pay runs that covered those weeks (the latest run for a week split across two pay periods).",
+      ),
   })
   .refine(
     (data) =>
@@ -226,6 +329,9 @@ export const PayrunCalculationResponseSchema = z.object({
   totalsByCategory: z.record(z.string(), CategoryTotalSchema),
   ledger: PayLedgerSchema,
   lines: z.array(PayLineResponseSchema),
+  workweekHours: z
+    .array(WorkweekHoursSchema)
+    .describe('Worked and overtime minutes per workweek. Store to pass back as priorWorkweeks.'),
   auditTrail: z.array(AuditEntrySchema),
 });
 
@@ -274,6 +380,15 @@ export const BucketDeltaSchema = z.object({
   deltaAmountMinor: z.number().int(),
 });
 
+export const PolicyDecisionDiffEntrySchema = z.object({
+  change: z.enum(['ADDED', 'REMOVED', 'CHANGED']),
+  ruleId: z.string(),
+  workweekKey: z.string().optional(),
+  localDate: z.string().optional(),
+  beforeExplanation: z.string().optional(),
+  afterExplanation: z.string().optional(),
+});
+
 export const DiffPayrunResponseSchema = z.object({
   beforeStatementId: z.string(),
   afterStatementId: z.string(),
@@ -285,6 +400,7 @@ export const DiffPayrunResponseSchema = z.object({
   workedMinutesDelta: z.number(),
   workedHoursDelta: z.number(),
   bucketDeltas: z.array(BucketDeltaSchema),
+  policyDecisionDiff: z.array(PolicyDecisionDiffEntrySchema),
   beforeGrossPay: MoneyJSONSchema,
   afterGrossPay: MoneyJSONSchema,
 });
@@ -306,6 +422,9 @@ export const RuleCatalogEntrySchema = z.object({
   weeklyOvertimeMultiplier: z.string(),
   weeklyOvertimeRuleId: z.string(),
   consecutiveDayRule: ConsecutiveDayRuleSchema.optional(),
+  consecutiveHoursRule: ConsecutiveHoursRuleSchema.optional(),
+  minimumWage: MinimumWageRuleSchema.optional(),
+  flatSumBonusOvertime: FlatSumBonusOvertimeSchema.optional(),
 });
 
 export const RulesResponseSchema = z.object({

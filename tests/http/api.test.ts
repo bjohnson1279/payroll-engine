@@ -71,6 +71,15 @@ describe('Payroll Engine HTTP API (/api/v1)', () => {
     expect(spec.paths['/api/v1/payruns/batch']).toBeDefined();
     expect(spec.paths['/api/v1/payruns/diff']).toBeDefined();
 
+    // Verify /batch OpenAPI spec documents full CalculatePayrunRequestSchema properties on items
+    const batchItemProps =
+      spec.paths['/api/v1/payruns/batch'].post.requestBody.content['application/json'].schema
+        .properties.items.items.properties;
+    expect(batchItemProps.employeeId).toBeDefined();
+    expect(batchItemProps.payPeriod).toBeDefined();
+    expect(batchItemProps.jurisdictionCode).toBeDefined();
+    expect(batchItemProps.entries).toBeDefined();
+
     const uiRes = await app.inject({ method: 'GET', url: '/docs/' });
     expect(uiRes.statusCode).toBe(200);
     expect(uiRes.body).toContain('swagger');
@@ -354,5 +363,356 @@ describe('Payroll Engine HTTP API (/api/v1)', () => {
         deltaAmountMinor: 12000,
       },
     ]);
+  });
+
+  it('POST /api/v1/payruns/batch returns 400 RFC 7807 Problem Details for empty or oversized (>100) batches', async () => {
+    const emptyRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/payruns/batch',
+      payload: { items: [] },
+    });
+    expect(emptyRes.statusCode).toBe(400);
+    expect(emptyRes.headers['content-type']).toContain('application/problem+json');
+    expect(emptyRes.json().status).toBe(400);
+
+    const oversizedItems = Array.from({ length: 101 }, (_, i) => ({
+      employeeId: `emp-${i}`,
+    }));
+    const oversizedRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/payruns/batch',
+      payload: { items: oversizedItems },
+    });
+    expect(oversizedRes.statusCode).toBe(400);
+    expect(oversizedRes.headers['content-type']).toContain('application/problem+json');
+    expect(oversizedRes.json().status).toBe(400);
+  });
+
+  it('POST /api/v1/payruns/diff handles no-op diffs and returns 400/422 RFC 7807 errors on invalid payloads', async () => {
+    const validPayload = {
+      timecardId: 'tc-diff-noop',
+      employeeId: 'emp-diff-2',
+      payPeriod: { startDate: '2026-07-06', endDate: '2026-07-12' },
+      timezone: 'America/New_York',
+      baseRateMinor: 2000,
+      jurisdictionCode: 'US-FLSA',
+      entries: [
+        {
+          id: 'mon',
+          startUtc: '2026-07-06T13:00:00Z',
+          endUtc: '2026-07-06T21:00:00Z',
+          kind: 'WORKED',
+        },
+      ],
+    };
+
+    const noopRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/payruns/diff',
+      payload: {
+        previousPayload: validPayload,
+        updatedPayload: validPayload,
+      },
+    });
+    expect(noopRes.statusCode).toBe(200);
+    expect(noopRes.json().hasChanges).toBe(false);
+    expect(noopRes.json().grossPayDeltaMinor).toBe(0);
+    expect(noopRes.json().bucketDeltas).toEqual([]);
+
+    const badSchemaRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/payruns/diff',
+      payload: {
+        previousPayload: validPayload,
+        updatedPayload: { ...validPayload, baseRateMinor: -100 },
+      },
+    });
+    expect(badSchemaRes.statusCode).toBe(400);
+    expect(badSchemaRes.headers['content-type']).toContain('application/problem+json');
+
+    const badDomainRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/payruns/diff',
+      payload: {
+        previousPayload: validPayload,
+        updatedPayload: { ...validPayload, jurisdictionCode: 'US-UNKNOWN' },
+      },
+    });
+    expect(badDomainRes.statusCode).toBe(422);
+    expect(badDomainRes.headers['content-type']).toContain('application/problem+json');
+    expect(badDomainRes.json().detail).toContain('Unsupported jurisdictionCode');
+  });
+
+  it('POST /api/v1/payruns/calculate emits HOLIDAY_CREDIT_OFFSET ledger entry in OFFSET_WEEKLY_OT mode', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/payruns/calculate',
+      payload: {
+        employeeId: 'emp-hol-http',
+        payPeriod: { startDate: '2026-07-06', endDate: '2026-07-12' },
+        timezone: 'America/New_York',
+        baseRateMinor: 2000,
+        jurisdictionCode: 'US-FLSA',
+        holiday: {
+          holidayDates: ['2026-07-06'],
+          workedHolidayMultiplier: '2.0',
+          creditMode: 'OFFSET_WEEKLY_OT',
+        },
+        entries: [
+          { id: 'mon', startUtc: '2026-07-06T13:00:00Z', endUtc: '2026-07-06T21:00:00Z', kind: 'WORKED' },
+          { id: 'tue', startUtc: '2026-07-07T13:00:00Z', endUtc: '2026-07-07T21:00:00Z', kind: 'WORKED' },
+          { id: 'wed', startUtc: '2026-07-08T13:00:00Z', endUtc: '2026-07-08T21:00:00Z', kind: 'WORKED' },
+          { id: 'thu', startUtc: '2026-07-09T13:00:00Z', endUtc: '2026-07-09T21:00:00Z', kind: 'WORKED' },
+          { id: 'fri', startUtc: '2026-07-10T13:00:00Z', endUtc: '2026-07-10T21:00:00Z', kind: 'WORKED' },
+          { id: 'sat', startUtc: '2026-07-11T13:00:00Z', endUtc: '2026-07-11T21:00:00Z', kind: 'WORKED' },
+        ],
+      },
+    });
+
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    // 8h @ 2.0x ($320) + 32h @ 1.0x ($640) + 8h @ 1.5x ($240) - $80 credit = $1120.00
+    expect(body.grossPay.minorUnits).toBe(112000);
+    expect(body.ledger.totalCreditsAppliedMinor).toBe(-8000);
+    expect(body.totalsByCategory['HOLIDAY_CREDIT_OFFSET'].amountMinor).toBe(-8000);
+  });
+
+  it('POST /api/v1/payruns/calculate computes multi-rate FLSA weighted-average regular rate via rateCode and rejects unknown rateCode with 422', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/payruns/calculate',
+      payload: {
+        employeeId: 'emp-mr-http',
+        payPeriod: { startDate: '2026-07-06', endDate: '2026-07-12' },
+        timezone: 'America/New_York',
+        rates: [
+          { code: 'WAREHOUSE', rateMinor: 2000, isPrimary: true },
+          { code: 'LEAD', rateMinor: 3000 },
+        ],
+        jurisdictionCode: 'US-FLSA',
+        entries: [
+          { id: 'mon', startUtc: '2026-07-06T12:00:00Z', endUtc: '2026-07-06T22:00:00Z', kind: 'WORKED', rateCode: 'WAREHOUSE' },
+          { id: 'tue', startUtc: '2026-07-07T12:00:00Z', endUtc: '2026-07-07T22:00:00Z', kind: 'WORKED', rateCode: 'WAREHOUSE' },
+          { id: 'wed', startUtc: '2026-07-08T12:00:00Z', endUtc: '2026-07-08T22:00:00Z', kind: 'WORKED', rateCode: 'WAREHOUSE' },
+          { id: 'thu', startUtc: '2026-07-09T12:00:00Z', endUtc: '2026-07-09T22:00:00Z', kind: 'WORKED', rateCode: 'LEAD' },
+          { id: 'fri', startUtc: '2026-07-10T12:00:00Z', endUtc: '2026-07-10T22:00:00Z', kind: 'WORKED', rateCode: 'LEAD' },
+        ],
+      },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().grossPay.minorUnits).toBe(132000);
+
+    const badRateRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/payruns/calculate',
+      payload: {
+        employeeId: 'emp-mr-bad',
+        payPeriod: { startDate: '2026-07-06', endDate: '2026-07-12' },
+        timezone: 'America/New_York',
+        rates: [{ code: 'WAREHOUSE', rateMinor: 2000, isPrimary: true }],
+        jurisdictionCode: 'US-FLSA',
+        entries: [
+          { id: 'mon', startUtc: '2026-07-06T12:00:00Z', endUtc: '2026-07-06T20:00:00Z', kind: 'WORKED', rateCode: 'UNKNOWN_CODE' },
+        ],
+      },
+    });
+    expect(badRateRes.statusCode).toBe(422);
+    expect(badRateRes.json().detail).toContain('Unknown rateCode');
+  });
+
+  it('POST /api/v1/payruns/calculate returns 422 Problem Details for offset-less local wall-clock timestamps', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/payruns/calculate',
+      payload: {
+        employeeId: 'emp-no-offset',
+        payPeriod: { startDate: '2026-12-01', endDate: '2026-12-07' },
+        timezone: 'America/Los_Angeles',
+        baseRateMinor: 2000,
+        jurisdictionCode: 'US-FLSA',
+        entries: [
+          {
+            id: 'shift-1',
+            startUtc: '2026-12-01T09:00:00',
+            endUtc: '2026-12-01T17:00:00Z',
+            kind: 'WORKED',
+          },
+        ],
+      },
+    });
+
+    expect(res.statusCode).toBe(422);
+    expect(res.headers['content-type']).toContain('application/problem+json');
+    expect(res.json().detail).toContain('explicit UTC designator');
+  });
+
+  it('POST /api/v1/payruns/diff returns policyDecisionDiff when policies differ and empty array when policies match', async () => {
+    const basePayload = {
+      timecardId: 'tc-pdiff-http',
+      employeeId: 'emp-pdiff',
+      payPeriod: { startDate: '2026-07-06', endDate: '2026-07-12' },
+      timezone: 'America/Los_Angeles',
+      baseRateMinor: 1700,
+      jurisdictionCode: 'US-CA',
+      entries: [
+        {
+          id: 'mon',
+          startUtc: '2026-07-06T15:00:00Z',
+          endUtc: '2026-07-07T01:00:00Z',
+          kind: 'WORKED',
+        },
+      ],
+    };
+
+    const sameRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/payruns/diff',
+      payload: { previousPayload: basePayload, updatedPayload: basePayload },
+    });
+    expect(sameRes.statusCode).toBe(200);
+    expect(sameRes.json().policyDecisionDiff).toEqual([]);
+
+    const diffJurisRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/payruns/diff',
+      payload: {
+        previousPayload: basePayload,
+        updatedPayload: { ...basePayload, jurisdictionCode: 'US-NV' },
+      },
+    });
+    expect(diffJurisRes.statusCode).toBe(200);
+    const diffBody = diffJurisRes.json();
+    expect(diffBody.policyDecisionDiff).toHaveLength(1);
+    expect(diffBody.policyDecisionDiff[0].change).toBe('ADDED');
+    expect(diffBody.policyDecisionDiff[0].ruleId).toBe('NV_WAGE_THRESHOLD_1_5X_MIN_WAGE');
+  });
+
+  it('GET /rules lists minimum wage and consecutive-hours rules', async () => {
+    const res = await app.inject({ method: 'GET', url: '/api/v1/rules' });
+    expect(res.statusCode).toBe(200);
+    const co = res.json().rules.find((r: { id: string }) => r.id === 'US-CO');
+    expect(co.minimumWage.ruleId).toBe('CO_STATE_MINIMUM_WAGE');
+    expect(co.consecutiveHoursRule.afterMinutes).toBe(720);
+  });
+
+  it('POST /payruns/calculate returns 422 below minimum wage and accepts a local override', async () => {
+    const payload = {
+      employeeId: 'emp-mw',
+      payPeriod: { startDate: '2026-07-06', endDate: '2026-07-12' },
+      timezone: 'America/Los_Angeles',
+      baseRateMinor: 1500,
+      jurisdictionCode: 'US-CA',
+      entries: [
+        { id: 'mon', startUtc: '2026-07-06T15:00:00Z', endUtc: '2026-07-06T23:00:00Z', kind: 'WORKED' },
+      ],
+    };
+    const low = await app.inject({ method: 'POST', url: '/api/v1/payruns/calculate', payload });
+    expect(low.statusCode).toBe(422);
+    expect(low.json().detail).toContain('minimum wage');
+
+    const overridden = await app.inject({
+      method: 'POST',
+      url: '/api/v1/payruns/calculate',
+      payload: {
+        ...payload,
+        policyOverrides: {
+          overrideId: 'LOCAL',
+          minimumWage: {
+            ruleId: 'LOCAL_MIN',
+            schedule: [{ effectiveDate: '2026-01-01', hourlyMinor: 1500 }],
+          },
+        },
+      },
+    });
+    expect(overridden.statusCode).toBe(200);
+    expect(overridden.json().grossPay.minorUnits).toBe(12000);
+  });
+
+  describe('nondiscretionary bonus true-up', () => {
+    const basePayload = {
+      employeeId: 'emp-bonus',
+      payPeriod: { startDate: '2026-07-06', endDate: '2026-07-12' },
+      timezone: 'America/Los_Angeles',
+      baseRateMinor: 2000,
+      jurisdictionCode: 'US-FLSA',
+    };
+    // 10h shifts: 15:00Z-01:00Z next day.
+    const entries = ['06', '07', '08', '09', '10'].map((d) => ({
+      id: `shift-${d}`,
+      startUtc: `2026-07-${d}T15:00:00Z`,
+      endUtc: `2026-07-${String(Number(d) + 1).padStart(2, '0')}T01:00:00Z`,
+      kind: 'WORKED' as const,
+    }));
+
+    it('pays the bonus, trues up prior-week overtime and returns workweekHours', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/payruns/calculate',
+        payload: {
+          ...basePayload,
+          entries,
+          bonuses: [
+            {
+              id: 'q3-attendance',
+              amountMinor: 26000,
+              bonusType: 'PRODUCTION',
+              paidOn: '2026-07-10',
+              earnedWorkweekKeys: ['2026-06-22', '2026-06-29', '2026-07-06'],
+            },
+          ],
+          priorWorkweeks: [
+            { workweekKey: '2026-06-22', workedMinutes: 2700, overtime: [{ multiplier: '1.5', minutes: 300 }] },
+            { workweekKey: '2026-06-29', workedMinutes: 2400, overtime: [] },
+          ],
+        },
+      });
+
+      expect(res.statusCode).toBe(200);
+      const body = res.json();
+      expect(body.totalsByCategory['NONDISCRETIONARY_BONUS'].amountMinor).toBe(26000);
+      expect(body.totalsByCategory['BONUS_OVERTIME_TRUE_UP']).toEqual({ minutes: 900, amountMinor: 481 + 867 });
+      expect(body.grossPay.minorUnits).toBe(110000 + 26000 + 481 + 867);
+      expect(body.workweekHours).toEqual([
+        { workweekKey: '2026-07-06', workedMinutes: 3000, overtime: [{ multiplier: '1.5', minutes: 600 }] },
+      ]);
+    });
+
+    it('returns 422 when a bonus week has no hours supplied', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/payruns/calculate',
+        payload: {
+          ...basePayload,
+          entries,
+          bonuses: [
+            {
+              id: 'b',
+              amountMinor: 5000,
+              bonusType: 'FLAT_SUM',
+              paidOn: '2026-07-10',
+              earnedWorkweekKeys: ['2026-06-29', '2026-07-06'],
+            },
+          ],
+        },
+      });
+      expect(res.statusCode).toBe(422);
+      expect(res.json().detail).toContain('priorWorkweeks');
+    });
+
+    it('returns 422 when the bonus is paid outside the pay period', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/payruns/calculate',
+        payload: {
+          ...basePayload,
+          entries,
+          bonuses: [
+            { id: 'b', amountMinor: 5000, bonusType: 'FLAT_SUM', paidOn: '2026-07-20', earnedWorkweekKeys: ['2026-07-06'] },
+          ],
+        },
+      });
+      expect(res.statusCode).toBe(422);
+    });
   });
 });

@@ -13,6 +13,7 @@ export interface SegmentedWorkItem {
   readonly minutes: number;
   readonly kind: WorkIntervalKind;
   readonly isHolidayDate: boolean;
+  readonly hourlyRateMinor?: number;
 }
 
 const MS_PER_24H = 24 * 60 * 60 * 1000;
@@ -99,6 +100,7 @@ export class WorkdaySegmenter {
             minutes: (sub.endUtcMillis - sub.startUtcMillis) / 60_000,
             kind: seg.kind,
             isHolidayDate: holidayDates.has(localDate),
+            hourlyRateMinor: seg.hourlyRateMinor,
           });
         }
       }
@@ -132,6 +134,7 @@ export class WorkdaySegmenter {
             minutes: seg.durationMinutes,
             kind: seg.kind,
             isHolidayDate: holidayDates.has(seg.localDate),
+            hourlyRateMinor: seg.hourlyRateMinor,
           });
         }
         continue;
@@ -147,7 +150,13 @@ export class WorkdaySegmenter {
           activeWindowKey = `ROLLING_24H_${anchorIso}`;
         }
 
-        const segEndMs = Math.min(endMs, activeWindowEndMs);
+        // Split at the workweek boundary as well as the rolling-window end so weekly
+        // overtime is counted in the workweek in which each hour is actually worked.
+        // The rolling 24h workday window itself continues across the boundary.
+        const nextWorkweekStartMs = resolveWorkweekStart(cursorMs, workweek)
+          .plus({ days: 7 })
+          .toMillis();
+        const segEndMs = Math.min(endMs, activeWindowEndMs, nextWorkweekStartMs);
         const localDate = DateTime.fromMillis(cursorMs, { zone: workweek.timezone }).toISODate()!;
         const workweekKey = resolveWorkweekKey(cursorMs, workweek);
 
@@ -161,6 +170,7 @@ export class WorkdaySegmenter {
           minutes: (segEndMs - cursorMs) / 60_000,
           kind: interval.kind,
           isHolidayDate: holidayDates.has(localDate),
+          hourlyRateMinor: interval.hourlyRateMinor,
         });
 
         cursorMs = segEndMs;

@@ -1,0 +1,358 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { FastifyInstance } from 'fastify';
+import { buildServer } from '../../src/infrastructure/http/server.js';
+
+describe('Payroll Engine HTTP API (/api/v1)', () => {
+  let app: FastifyInstance;
+
+  beforeAll(async () => {
+    app = await buildServer({ logger: false });
+    await app.ready();
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  it('GET /api/v1/health returns engineVersion, ruleVersions, and traceability headers', async () => {
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/v1/health',
+      headers: {
+        'x-correlation-id': 'corr-health-123',
+      },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['x-engine-version']).toBe('1.0.0');
+    expect(res.headers['x-correlation-id']).toBe('corr-health-123');
+
+    const body = res.json();
+    expect(body.status).toBe('ok');
+    expect(body.engineVersion).toBe('1.0.0');
+    expect(body.ruleVersions['US-FLSA']).toBeDefined();
+    expect(body.ruleVersions['US-CA']).toBeDefined();
+    expect(body.ruleVersions['US-NV']).toBeDefined();
+  });
+
+  it('auto-generates X-Correlation-Id when not provided by caller', async () => {
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/v1/health',
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(typeof res.headers['x-correlation-id']).toBe('string');
+    expect(String(res.headers['x-correlation-id']).length).toBeGreaterThan(10);
+  });
+
+  it('GET /api/v1/rules lists all supported jurisdiction profiles and thresholds', async () => {
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/v1/rules',
+    });
+
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    const ids = body.rules.map((r: { id: string }) => r.id);
+    expect(ids).toEqual(
+      expect.arrayContaining(['US-FLSA', 'US-CA', 'US-NV', 'US-AK', 'US-CO', 'PR']),
+    );
+  });
+
+  it('exposes OpenAPI 3.1 spec at /docs/json and Swagger UI at /docs', async () => {
+    const specRes = await app.inject({ method: 'GET', url: '/docs/json' });
+    expect(specRes.statusCode).toBe(200);
+    const spec = specRes.json();
+    expect(spec.openapi).toMatch(/^3\./);
+    expect(spec.paths['/api/v1/health']).toBeDefined();
+    expect(spec.paths['/api/v1/rules']).toBeDefined();
+    expect(spec.paths['/api/v1/payruns/calculate']).toBeDefined();
+    expect(spec.paths['/api/v1/payruns/batch']).toBeDefined();
+    expect(spec.paths['/api/v1/payruns/diff']).toBeDefined();
+
+    const uiRes = await app.inject({ method: 'GET', url: '/docs/' });
+    expect(uiRes.statusCode).toBe(200);
+    expect(uiRes.body).toContain('swagger');
+  });
+
+  it('POST /api/v1/payruns/calculate computes CA 14h shift with itemized PayLedger and AuditEntry trail', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/payruns/calculate',
+      payload: {
+        employeeId: 'emp-ca-1',
+        payPeriod: { startDate: '2026-07-06', endDate: '2026-07-12' },
+        timezone: 'America/Los_Angeles',
+        baseRateMinor: 2000,
+        jurisdictionCode: 'US-CA',
+        entries: [
+          {
+            id: 'mon-14h',
+            startUtc: '2026-07-06T15:00:00Z',
+            endUtc: '2026-07-07T05:00:00Z', // 14h: 8h reg + 4h OT + 2h DT
+            kind: 'WORKED',
+          },
+        ],
+      },
+    });
+
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.grossPay.minorUnits).toBe(36000);
+    expect(body.totalsByCategory['REGULAR'].minutes).toBe(480);
+    expect(body.totalsByCategory['OVERTIME_DAILY'].minutes).toBe(240);
+    expect(body.totalsByCategory['DOUBLE_TIME_DAILY'].minutes).toBe(120);
+    expect(body.ledger.totalAmountMinor).toBe(36000);
+    expect(body.ledger.entries).toHaveLength(3);
+    expect(body.auditTrail.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('POST /api/v1/payruns/calculate supports inline policyOverrides (CA 4/10 schedule)', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/payruns/calculate',
+      payload: {
+        employeeId: 'emp-ca-4x10',
+        payPeriod: { startDate: '2026-07-06', endDate: '2026-07-12' },
+        timezone: 'America/Los_Angeles',
+        baseRateDecimal: '20.00',
+        jurisdictionCode: 'US-CA',
+        policyOverrides: {
+          overrideId: 'CA_ALT_WORKWEEK_4X10',
+          alternativeWorkweek: {
+            enabled: true,
+            dailyStraightTimeLimitMinutes: 600,
+            dailyDoubleTimeThresholdMinutes: 720,
+            scheduledWorkdaysPerWeek: 4,
+            ruleId: 'CA_ALT_WORKWEEK_4X10',
+          },
+        },
+        entries: [
+          {
+            id: 'mon-10h',
+            startUtc: '2026-07-06T14:00:00Z',
+            endUtc: '2026-07-07T00:00:00Z',
+            kind: 'WORKED',
+          },
+        ],
+      },
+    });
+
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.totalsByCategory['REGULAR'].minutes).toBe(600);
+    expect(body.totalsByCategory['OVERTIME_DAILY']).toBeUndefined();
+    expect(body.grossPay.minorUnits).toBe(20000);
+  });
+
+  it('POST /api/v1/payruns/calculate returns RFC 7807 400 Problem Details on schema validation failure', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/payruns/calculate',
+      payload: {
+        employeeId: '',
+        payPeriod: { startDate: '07/06/2026', endDate: '2026-07-12' },
+        timezone: 'America/Los_Angeles',
+        jurisdictionCode: 'US-FLSA',
+        entries: [],
+      },
+    });
+
+    expect(res.statusCode).toBe(400);
+    expect(res.headers['content-type']).toContain('application/problem+json');
+    const body = res.json();
+    expect(body.status).toBe(400);
+    expect(body.title).toBe('Request Validation Failed');
+    expect(Array.isArray(body.errors)).toBe(true);
+    expect(body.errors.length).toBeGreaterThan(0);
+    expect(body.correlationId).toBeDefined();
+  });
+
+  it('POST /api/v1/payruns/calculate returns RFC 7807 422 Problem Details on domain invariant violation', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/payruns/calculate',
+      payload: {
+        employeeId: 'emp-overlap',
+        payPeriod: { startDate: '2026-07-06', endDate: '2026-07-12' },
+        timezone: 'America/Los_Angeles',
+        baseRateMinor: 2000,
+        jurisdictionCode: 'US-CA',
+        entries: [
+          {
+            id: 'shift-1',
+            startUtc: '2026-07-06T15:00:00Z',
+            endUtc: '2026-07-06T23:00:00Z',
+            kind: 'WORKED',
+          },
+          {
+            id: 'shift-2-overlapping',
+            startUtc: '2026-07-06T22:00:00Z',
+            endUtc: '2026-07-07T02:00:00Z',
+            kind: 'WORKED',
+          },
+        ],
+      },
+    });
+
+    expect(res.statusCode).toBe(422);
+    expect(res.headers['content-type']).toContain('application/problem+json');
+    const body = res.json();
+    expect(body.status).toBe(422);
+    expect(body.title).toBe('Domain Invariant Violation');
+    expect(body.detail).toContain('Overlapping WORKED intervals');
+  });
+
+  it('POST /api/v1/payruns/batch isolates per-record validation and domain errors without failing the batch', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/payruns/batch',
+      payload: {
+        items: [
+          {
+            // Valid record 0
+            employeeId: 'emp-ok-1',
+            payPeriod: { startDate: '2026-07-06', endDate: '2026-07-12' },
+            timezone: 'America/New_York',
+            baseRateMinor: 2000,
+            jurisdictionCode: 'US-FLSA',
+            entries: [
+              {
+                id: 'mon',
+                startUtc: '2026-07-06T13:00:00Z',
+                endUtc: '2026-07-06T21:00:00Z', // 8h = $160
+                kind: 'WORKED',
+              },
+            ],
+          },
+          {
+            // Schema-invalid record 1 (missing base rate)
+            employeeId: 'emp-bad-schema',
+            payPeriod: { startDate: '2026-07-06', endDate: '2026-07-12' },
+            timezone: 'America/New_York',
+            jurisdictionCode: 'US-FLSA',
+            entries: [],
+          },
+          {
+            // Domain-invalid record 2 (invalid timezone)
+            employeeId: 'emp-bad-domain',
+            payPeriod: { startDate: '2026-07-06', endDate: '2026-07-12' },
+            timezone: 'Mars/Phobos',
+            baseRateMinor: 2000,
+            jurisdictionCode: 'US-FLSA',
+            entries: [
+              {
+                id: 'm1',
+                startUtc: '2026-07-06T13:00:00Z',
+                endUtc: '2026-07-06T21:00:00Z',
+                kind: 'WORKED',
+              },
+            ],
+          },
+          {
+            // Valid record 3
+            employeeId: 'emp-ok-2',
+            payPeriod: { startDate: '2026-07-06', endDate: '2026-07-12' },
+            timezone: 'America/Los_Angeles',
+            baseRateMinor: 2500,
+            jurisdictionCode: 'US-CA',
+            entries: [
+              {
+                id: 'mon',
+                startUtc: '2026-07-06T15:00:00Z',
+                endUtc: '2026-07-07T01:00:00Z', // 10h = 8*$25 + 2*$37.50 = $275
+                kind: 'WORKED',
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.summary.totalCount).toBe(4);
+    expect(body.summary.succeededCount).toBe(2);
+    expect(body.summary.failedCount).toBe(2);
+    expect(body.summary.totalGrossPayMinor).toBe(16000 + 27500);
+
+    expect(body.results[0].status).toBe('ok');
+    expect(body.results[1].status).toBe('error');
+    expect(body.results[1].error.code).toBe('VALIDATION_ERROR');
+    expect(body.results[2].status).toBe('error');
+    expect(body.results[2].error.code).toBe('DOMAIN_VALIDATION_ERROR');
+    expect(body.results[3].status).toBe('ok');
+  });
+
+  it('POST /api/v1/payruns/diff computes deterministic hour and cent deltas for retroactive punch edits', async () => {
+    const basePayload = {
+      timecardId: 'tc-diff-1',
+      employeeId: 'emp-diff-1',
+      payPeriod: { startDate: '2026-07-06', endDate: '2026-07-12' },
+      timezone: 'America/Los_Angeles',
+      baseRateMinor: 2000,
+      jurisdictionCode: 'US-CA',
+      entries: [
+        {
+          id: 'mon',
+          startUtc: '2026-07-06T15:00:00Z',
+          endUtc: '2026-07-06T23:00:00Z', // 8h = $160
+          kind: 'WORKED',
+        },
+      ],
+    };
+
+    const updatedPayload = {
+      ...basePayload,
+      entries: [
+        {
+          id: 'mon',
+          startUtc: '2026-07-06T15:00:00Z',
+          endUtc: '2026-07-07T04:00:00Z', // 13h = $320
+          kind: 'WORKED',
+        },
+      ],
+    };
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/payruns/diff',
+      payload: {
+        previousPayload: basePayload,
+        updatedPayload,
+      },
+    });
+
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.hasChanges).toBe(true);
+    expect(body.grossPayDeltaMinor).toBe(16000);
+    expect(body.workedMinutesDelta).toBe(300);
+    expect(body.workedHoursDelta).toBe(5);
+    expect(body.beforeGrossPay.minorUnits).toBe(16000);
+    expect(body.afterGrossPay.minorUnits).toBe(32000);
+    expect(body.bucketDeltas).toEqual([
+      {
+        category: 'DOUBLE_TIME_DAILY',
+        beforeMinutes: 0,
+        afterMinutes: 60,
+        deltaMinutes: 60,
+        deltaHours: 1,
+        beforeAmountMinor: 0,
+        afterAmountMinor: 4000,
+        deltaAmountMinor: 4000,
+      },
+      {
+        category: 'OVERTIME_DAILY',
+        beforeMinutes: 0,
+        afterMinutes: 240,
+        deltaMinutes: 240,
+        deltaHours: 4,
+        beforeAmountMinor: 0,
+        afterAmountMinor: 12000,
+        deltaAmountMinor: 12000,
+      },
+    ]);
+  });
+});

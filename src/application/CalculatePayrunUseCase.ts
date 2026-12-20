@@ -1,0 +1,389 @@
+import {
+  createPolicyRuleSet,
+  DomainValidationError,
+  JURISDICTION_PRESETS,
+  Money,
+  PayrollEngine,
+  Timecard,
+  WorkInterval,
+  type AuditEntry,
+  type CategoryDelta,
+  type CategoryTotal,
+  type HolidayPolicyConfig,
+  type JurisdictionPolicy,
+  type MoneyJSON,
+  type PayLedger,
+  type PayStatement,
+  type RoundingMode,
+  type StateLocalOverrideHooks,
+  type WorkIntervalKind,
+  type WorkweekConfig,
+} from '../domain/index.js';
+
+export const ENGINE_VERSION = '1.0.0';
+
+export const RULE_VERSIONS: Readonly<Record<string, string>> = {
+  'US-FLSA': '2026.1',
+  'US-CA': '2026.1',
+  'US-NV': '2026.1',
+  'US-AK': '2026.1',
+  'US-CO': '2026.1',
+  PR: '2026.1',
+};
+
+export interface PayPeriodInput {
+  readonly startDate: string;
+  readonly endDate: string;
+}
+
+export interface RateInput {
+  readonly code?: string;
+  readonly rateMinor: number;
+  readonly isPrimary?: boolean;
+}
+
+export interface PayrunTimeEntryInput {
+  readonly id: string;
+  readonly startUtc: string;
+  readonly endUtc: string;
+  readonly timezone?: string;
+  readonly kind: WorkIntervalKind;
+}
+
+export interface CalculatePayrunInput {
+  readonly timecardId?: string;
+  readonly employeeId: string;
+  readonly payPeriod: PayPeriodInput;
+  readonly timezone: string;
+  readonly currency?: string;
+  readonly roundingMode?: RoundingMode;
+  readonly baseRateMinor?: number;
+  readonly baseRateDecimal?: string;
+  readonly rates?: readonly RateInput[];
+  readonly jurisdictionCode: string;
+  readonly policyOverrides?: StateLocalOverrideHooks;
+  readonly workweek?: Partial<WorkweekConfig>;
+  readonly holiday?: Partial<HolidayPolicyConfig>;
+  readonly entries: readonly PayrunTimeEntryInput[];
+}
+
+export interface SerializablePayLine {
+  readonly id: string;
+  readonly category: string;
+  readonly workweekKey: string;
+  readonly localDate: string;
+  readonly minutes: number;
+  readonly baseRate: MoneyJSON;
+  readonly multiplier: string;
+  readonly amount: MoneyJSON;
+  readonly ruleId: string;
+}
+
+export interface PayrunCalculationOutput {
+  readonly statementId: string;
+  readonly timecardId: string;
+  readonly employeeId: string;
+  readonly jurisdictionId: string;
+  readonly payPeriod: PayPeriodInput;
+  readonly currency: string;
+  readonly grossPay: MoneyJSON;
+  readonly totalWorkedMinutes: number;
+  readonly totalUnworkedHolidayMinutes: number;
+  readonly totalPtoMinutes: number;
+  readonly totalsByCategory: Readonly<Record<string, CategoryTotal>>;
+  readonly ledger: PayLedger;
+  readonly lines: readonly SerializablePayLine[];
+  readonly auditTrail: readonly AuditEntry[];
+}
+
+export interface BatchItemError {
+  readonly code: string;
+  readonly message: string;
+}
+
+export interface BatchItemResult {
+  readonly index: number;
+  readonly employeeId: string;
+  readonly status: 'ok' | 'error';
+  readonly result?: PayrunCalculationOutput;
+  readonly error?: BatchItemError;
+}
+
+export interface BatchAggregateSummary {
+  readonly totalCount: number;
+  readonly succeededCount: number;
+  readonly failedCount: number;
+  readonly totalGrossPayMinor: number;
+  readonly totalWorkedMinutes: number;
+  readonly totalUnworkedHolidayMinutes: number;
+  readonly totalPtoMinutes: number;
+  readonly totalsByCategory: Readonly<Record<string, CategoryTotal>>;
+}
+
+export interface BatchPayrunOutput {
+  readonly results: readonly BatchItemResult[];
+  readonly summary: BatchAggregateSummary;
+}
+
+export interface BucketDeltaOutput extends CategoryDelta {
+  readonly deltaHours: number;
+}
+
+export interface PayrunDiffOutput {
+  readonly beforeStatementId: string;
+  readonly afterStatementId: string;
+  readonly timecardId: string;
+  readonly employeeId: string;
+  readonly currency: string;
+  readonly hasChanges: boolean;
+  readonly grossPayDeltaMinor: number;
+  readonly workedMinutesDelta: number;
+  readonly workedHoursDelta: number;
+  readonly bucketDeltas: readonly BucketDeltaOutput[];
+  readonly beforeGrossPay: MoneyJSON;
+  readonly afterGrossPay: MoneyJSON;
+}
+
+export interface RuleCatalogEntry {
+  readonly id: string;
+  readonly version: string;
+  readonly name: string;
+  readonly dailyWindowMode: JurisdictionPolicy['dailyWindowMode'];
+  readonly dailyOvertimeTiers: JurisdictionPolicy['dailyOvertimeTiers'];
+  readonly dailyWageThreshold?: JurisdictionPolicy['dailyWageThreshold'];
+  readonly weeklyOvertimeThresholdMinutes: number;
+  readonly weeklyOvertimeMultiplier: string;
+  readonly weeklyOvertimeRuleId: string;
+  readonly consecutiveDayRule?: JurisdictionPolicy['consecutiveDayRule'];
+}
+
+function serializeStatement(
+  stmt: PayStatement,
+  payPeriod: PayPeriodInput,
+): PayrunCalculationOutput {
+  return {
+    statementId: stmt.statementId,
+    timecardId: stmt.timecardId,
+    employeeId: stmt.employeeId,
+    jurisdictionId: stmt.jurisdictionId,
+    payPeriod,
+    currency: stmt.currency,
+    grossPay: stmt.grossPay.toJSON(),
+    totalWorkedMinutes: stmt.totalWorkedMinutes,
+    totalUnworkedHolidayMinutes: stmt.totalUnworkedHolidayMinutes,
+    totalPtoMinutes: stmt.totalPtoMinutes,
+    totalsByCategory: stmt.totalsByCategory,
+    ledger: stmt.ledger,
+    lines: stmt.lines.map((l) => ({
+      id: l.id,
+      category: l.category,
+      workweekKey: l.workweekKey,
+      localDate: l.localDate,
+      minutes: l.minutes,
+      baseRate: l.baseRate.toJSON(),
+      multiplier: l.multiplier,
+      amount: l.amount.toJSON(),
+      ruleId: l.ruleId,
+    })),
+    auditTrail: stmt.auditTrail,
+  };
+}
+
+export class CalculatePayrunUseCase {
+  constructor(private readonly engine: PayrollEngine = new PayrollEngine()) {}
+
+  listRules(): readonly RuleCatalogEntry[] {
+    return Object.values(JURISDICTION_PRESETS).map((preset) => ({
+      id: preset.id,
+      version: RULE_VERSIONS[preset.id] ?? '2026.1',
+      name: preset.name,
+      dailyWindowMode: preset.dailyWindowMode,
+      dailyOvertimeTiers: preset.dailyOvertimeTiers,
+      dailyWageThreshold: preset.dailyWageThreshold,
+      weeklyOvertimeThresholdMinutes: preset.weeklyOvertimeThresholdMinutes,
+      weeklyOvertimeMultiplier: preset.weeklyOvertimeMultiplier,
+      weeklyOvertimeRuleId: preset.weeklyOvertimeRuleId,
+      consecutiveDayRule: preset.consecutiveDayRule,
+    }));
+  }
+
+  private computeStatement(input: CalculatePayrunInput): PayStatement {
+    if (input.payPeriod.endDate < input.payPeriod.startDate) {
+      throw new DomainValidationError(
+        `payPeriod.endDate (${input.payPeriod.endDate}) must be on or after payPeriod.startDate (${input.payPeriod.startDate})`,
+      );
+    }
+
+    const baseJurisdiction = JURISDICTION_PRESETS[input.jurisdictionCode];
+    if (!baseJurisdiction) {
+      throw new DomainValidationError(
+        `Unsupported jurisdictionCode: "${input.jurisdictionCode}". Supported codes: ${Object.keys(JURISDICTION_PRESETS).join(', ')}`,
+      );
+    }
+
+    const currency = (input.currency ?? 'USD').toUpperCase();
+    const roundingMode = input.roundingMode ?? 'HALF_EVEN';
+    const hourlyRate = this.resolveHourlyRate(input, currency, roundingMode);
+
+    const policy = createPolicyRuleSet({
+      jurisdiction: baseJurisdiction,
+      workweek: {
+        timezone: input.timezone,
+        ...input.workweek,
+      },
+      holiday: input.holiday,
+      roundingMode,
+      currency,
+      overrides: input.policyOverrides,
+    });
+
+    const intervals = input.entries.map((entry) =>
+      WorkInterval.create({
+        id: entry.id,
+        startUtc: entry.startUtc,
+        endUtc: entry.endUtc,
+        timezone: entry.timezone ?? input.timezone,
+        kind: entry.kind,
+      }),
+    );
+
+    const timecardId =
+      input.timecardId ?? `tc-${input.employeeId}-${input.payPeriod.startDate}`;
+
+    const timecard = Timecard.create({
+      id: timecardId,
+      employeeId: input.employeeId,
+      hourlyRate,
+      intervals,
+    });
+
+    return this.engine.calculate(timecard, policy);
+  }
+
+  private resolveHourlyRate(
+    input: CalculatePayrunInput,
+    currency: string,
+    roundingMode: RoundingMode,
+  ): Money {
+    if (input.baseRateMinor !== undefined) {
+      return Money.fromMinorUnits(input.baseRateMinor, currency);
+    }
+    if (input.baseRateDecimal !== undefined) {
+      return Money.fromDecimal(input.baseRateDecimal, currency, roundingMode);
+    }
+    if (input.rates && input.rates.length > 0) {
+      const primary = input.rates.find((r) => r.isPrimary) ?? input.rates[0]!;
+      return Money.fromMinorUnits(primary.rateMinor, currency);
+    }
+    throw new DomainValidationError(
+      'One of baseRateMinor, baseRateDecimal, or a non-empty rates array must be provided',
+    );
+  }
+
+  execute(input: CalculatePayrunInput): PayrunCalculationOutput {
+    const statement = this.computeStatement(input);
+    return serializeStatement(statement, input.payPeriod);
+  }
+
+  executeBatch(items: readonly CalculatePayrunInput[]): BatchPayrunOutput {
+    const results: BatchItemResult[] = [];
+    let succeededCount = 0;
+    let failedCount = 0;
+    let totalGrossPayMinor = 0;
+    let totalWorkedMinutes = 0;
+    let totalUnworkedHolidayMinutes = 0;
+    let totalPtoMinutes = 0;
+    const aggregateCategories: Record<string, { minutes: number; amountMinor: number }> = {};
+
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i]!;
+      try {
+        const output = this.execute(item);
+        succeededCount += 1;
+        totalGrossPayMinor += output.grossPay.minorUnits;
+        totalWorkedMinutes += output.totalWorkedMinutes;
+        totalUnworkedHolidayMinutes += output.totalUnworkedHolidayMinutes;
+        totalPtoMinutes += output.totalPtoMinutes;
+
+        for (const [cat, total] of Object.entries(output.totalsByCategory)) {
+          const existing = aggregateCategories[cat];
+          if (existing) {
+            existing.minutes += total.minutes;
+            existing.amountMinor += total.amountMinor;
+          } else {
+            aggregateCategories[cat] = {
+              minutes: total.minutes,
+              amountMinor: total.amountMinor,
+            };
+          }
+        }
+
+        results.push({
+          index: i,
+          employeeId: item.employeeId,
+          status: 'ok',
+          result: output,
+        });
+      } catch (err) {
+        failedCount += 1;
+        const message = err instanceof Error ? err.message : String(err);
+        const code =
+          err instanceof DomainValidationError
+            ? 'DOMAIN_VALIDATION_ERROR'
+            : 'CALCULATION_ERROR';
+        results.push({
+          index: i,
+          employeeId: item.employeeId,
+          status: 'error',
+          error: { code, message },
+        });
+      }
+    }
+
+    const sortedTotals: Record<string, CategoryTotal> = {};
+    for (const key of Object.keys(aggregateCategories).sort()) {
+      sortedTotals[key] = aggregateCategories[key]!;
+    }
+
+    return {
+      results,
+      summary: {
+        totalCount: items.length,
+        succeededCount,
+        failedCount,
+        totalGrossPayMinor,
+        totalWorkedMinutes,
+        totalUnworkedHolidayMinutes,
+        totalPtoMinutes,
+        totalsByCategory: sortedTotals,
+      },
+    };
+  }
+
+  executeDiff(
+    previousPayload: CalculatePayrunInput,
+    updatedPayload: CalculatePayrunInput,
+  ): PayrunDiffOutput {
+    const beforeStmt = this.computeStatement(previousPayload);
+    const afterStmt = this.computeStatement(updatedPayload);
+    const diff = this.engine.diff(beforeStmt, afterStmt);
+
+    return {
+      beforeStatementId: diff.beforeStatementId,
+      afterStatementId: diff.afterStatementId,
+      timecardId: diff.timecardId,
+      employeeId: diff.employeeId,
+      currency: diff.currency,
+      hasChanges: diff.hasChanges,
+      grossPayDeltaMinor: diff.grossPayDeltaMinor,
+      workedMinutesDelta: diff.workedMinutesDelta,
+      workedHoursDelta: Number((diff.workedMinutesDelta / 60).toFixed(4)),
+      bucketDeltas: diff.categoryDeltas.map((d) => ({
+        ...d,
+        deltaHours: Number((d.deltaMinutes / 60).toFixed(4)),
+      })),
+      beforeGrossPay: beforeStmt.grossPay.toJSON(),
+      afterGrossPay: afterStmt.grossPay.toJSON(),
+    };
+  }
+}

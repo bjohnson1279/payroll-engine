@@ -1,0 +1,324 @@
+import { z } from 'zod';
+
+export const MAX_BATCH_SIZE = 100;
+
+const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+const DECIMAL_STRING_REGEX = /^-?\d+(\.\d+)?$/;
+
+export const PayCategorySchema = z.enum([
+  'REGULAR',
+  'OVERTIME_DAILY',
+  'DOUBLE_TIME_DAILY',
+  'OVERTIME_WEEKLY',
+  'OVERTIME_7TH_DAY',
+  'DOUBLE_TIME_7TH_DAY',
+  'HOLIDAY_UNWORKED',
+  'HOLIDAY_WORKED',
+  'HOLIDAY_CREDIT_OFFSET',
+  'PTO',
+]);
+
+export const RoundingModeSchema = z.enum(['HALF_EVEN', 'HALF_UP']);
+export const DailyWindowModeSchema = z.enum(['CALENDAR_WORKDAY', 'ROLLING_24H']);
+export const HolidayCreditModeSchema = z.enum(['NON_PYRAMIDING', 'OFFSET_WEEKLY_OT', 'STACK']);
+export const WorkIntervalKindSchema = z.enum(['WORKED', 'UNWORKED_HOLIDAY', 'PTO']);
+
+export const PayPeriodSchema = z.object({
+  startDate: z.string().regex(ISO_DATE_REGEX, 'Must be YYYY-MM-DD'),
+  endDate: z.string().regex(ISO_DATE_REGEX, 'Must be YYYY-MM-DD'),
+});
+
+export const RateSchema = z.object({
+  code: z.string().min(1).optional(),
+  rateMinor: z.number().int().nonnegative(),
+  isPrimary: z.boolean().optional(),
+});
+
+export const TimeEntrySchema = z.object({
+  id: z.string().min(1),
+  startUtc: z.string().min(1),
+  endUtc: z.string().min(1),
+  timezone: z.string().min(1).optional(),
+  kind: WorkIntervalKindSchema,
+});
+
+export const OvertimeTierSchema = z.object({
+  afterMinutes: z.number().int().nonnegative(),
+  multiplier: z.string().regex(DECIMAL_STRING_REGEX, 'Must be a decimal string'),
+  category: PayCategorySchema,
+  ruleId: z.string().min(1),
+});
+
+export const DailyWageThresholdSchema = z.object({
+  minWageHourlyMinor: z.number().int().nonnegative(),
+  thresholdMultiplier: z.string().regex(DECIMAL_STRING_REGEX),
+  ruleId: z.string().min(1),
+});
+
+export const ConsecutiveDayRuleSchema = z.object({
+  consecutiveDayNumber: z.number().int().min(2).max(7),
+  tiers: z.array(OvertimeTierSchema).min(1),
+  exemptIfWeeklyMinutesAtMost: z.number().int().nonnegative().optional(),
+  exemptIfMaxDailyMinutesAtMost: z.number().int().nonnegative().optional(),
+  ruleId: z.string().min(1),
+});
+
+export const AlternativeWorkweekSchema = z.object({
+  enabled: z.boolean(),
+  dailyStraightTimeLimitMinutes: z.number().int().positive(),
+  dailyDoubleTimeThresholdMinutes: z.number().int().positive().optional(),
+  scheduledWorkdaysPerWeek: z.number().int().min(1).max(7).optional(),
+  ruleId: z.string().min(1),
+  description: z.string().optional(),
+});
+
+export const EmployerCoverageOverrideSchema = z.object({
+  employeeCount: z.number().int().nonnegative().optional(),
+  minEmployeesForDailyOvertime: z.number().int().positive().optional(),
+  nonCoveredExemptFromDailyOvertime: z.boolean().optional(),
+  weeklyOvertimeThresholdOverrideMinutes: z.number().int().positive().optional(),
+  ruleId: z.string().min(1),
+  description: z.string().optional(),
+});
+
+export const PolicyOverridesSchema = z.object({
+  overrideId: z.string().min(1),
+  description: z.string().optional(),
+  dailyWindowMode: DailyWindowModeSchema.optional(),
+  dailyOvertimeTiers: z.array(OvertimeTierSchema).optional(),
+  dailyWageThreshold: DailyWageThresholdSchema.nullable().optional(),
+  weeklyOvertimeThresholdMinutes: z.number().int().positive().optional(),
+  weeklyOvertimeMultiplier: z.string().regex(DECIMAL_STRING_REGEX).optional(),
+  weeklyOvertimeRuleId: z.string().min(1).optional(),
+  consecutiveDayRule: ConsecutiveDayRuleSchema.nullable().optional(),
+  alternativeWorkweek: AlternativeWorkweekSchema.nullable().optional(),
+  employerCoverage: EmployerCoverageOverrideSchema.nullable().optional(),
+});
+
+export const WorkweekConfigSchema = z.object({
+  startDayOfWeek: z.number().int().min(1).max(7).optional(),
+  startHourLocal: z.number().int().min(0).max(23).optional(),
+  timezone: z.string().min(1).optional(),
+});
+
+export const HolidayPolicySchema = z.object({
+  holidayDates: z.array(z.string().regex(ISO_DATE_REGEX)).optional(),
+  unworkedHolidayCountsTowardOvertime: z.boolean().optional(),
+  unworkedHolidayIncludedInRegularRate: z.boolean().optional(),
+  ptoCountsTowardOvertime: z.boolean().optional(),
+  workedHolidayMultiplier: z.string().regex(DECIMAL_STRING_REGEX).optional(),
+  creditMode: HolidayCreditModeSchema.optional(),
+  creditTowardOvertime: z.boolean().optional(),
+});
+
+export const CalculatePayrunRequestSchema = z
+  .object({
+    timecardId: z.string().min(1).optional(),
+    employeeId: z.string().min(1),
+    payPeriod: PayPeriodSchema,
+    timezone: z.string().min(1),
+    currency: z.string().length(3).optional(),
+    roundingMode: RoundingModeSchema.optional(),
+    baseRateMinor: z.number().int().nonnegative().optional(),
+    baseRateDecimal: z.string().regex(DECIMAL_STRING_REGEX).optional(),
+    rates: z.array(RateSchema).min(1).optional(),
+    jurisdictionCode: z.string().min(1),
+    policyOverrides: PolicyOverridesSchema.optional(),
+    workweek: WorkweekConfigSchema.optional(),
+    holiday: HolidayPolicySchema.optional(),
+    entries: z.array(TimeEntrySchema),
+  })
+  .refine(
+    (data) =>
+      data.baseRateMinor !== undefined ||
+      data.baseRateDecimal !== undefined ||
+      (data.rates !== undefined && data.rates.length > 0),
+    {
+      message: 'One of baseRateMinor, baseRateDecimal, or rates must be provided',
+      path: ['baseRateMinor'],
+    },
+  );
+
+export const BatchPayrunRequestSchema = z.object({
+  items: z.array(z.record(z.string(), z.unknown())).min(1).max(MAX_BATCH_SIZE),
+});
+
+export const DiffPayrunRequestSchema = z.object({
+  previousPayload: CalculatePayrunRequestSchema,
+  updatedPayload: CalculatePayrunRequestSchema,
+});
+
+// ---- Response Schemas ----
+
+export const MoneyJSONSchema = z.object({
+  minorUnits: z.number().int(),
+  currency: z.string(),
+  formatted: z.string(),
+});
+
+export const CategoryTotalSchema = z.object({
+  minutes: z.number(),
+  amountMinor: z.number().int(),
+});
+
+export const PayLedgerEntrySchema = z.object({
+  entryId: z.string(),
+  payLineId: z.string(),
+  category: PayCategorySchema,
+  workweekKey: z.string(),
+  localDate: z.string(),
+  minutes: z.number(),
+  hours: z.string(),
+  baseRateMinor: z.number().int(),
+  multiplier: z.string(),
+  amountMinor: z.number().int(),
+  creditAppliedMinor: z.number().int(),
+  ruleId: z.string(),
+});
+
+export const PayLedgerSchema = z.object({
+  currency: z.string(),
+  entries: z.array(PayLedgerEntrySchema),
+  totalAmountMinor: z.number().int(),
+  totalCreditsAppliedMinor: z.number().int(),
+});
+
+export const PayLineResponseSchema = z.object({
+  id: z.string(),
+  category: z.string(),
+  workweekKey: z.string(),
+  localDate: z.string(),
+  minutes: z.number(),
+  baseRate: MoneyJSONSchema,
+  multiplier: z.string(),
+  amount: MoneyJSONSchema,
+  ruleId: z.string(),
+});
+
+export const AuditEntrySchema = z.object({
+  sequence: z.number().int(),
+  ruleId: z.string(),
+  category: z.string(),
+  payLineId: z.string().optional(),
+  workweekKey: z.string().optional(),
+  localDate: z.string().optional(),
+  minutes: z.number().optional(),
+  hours: z.string().optional(),
+  rateMinor: z.number().int().optional(),
+  multiplier: z.string().optional(),
+  amountMinor: z.number().int().optional(),
+  creditAppliedMinor: z.number().int().optional(),
+  explanation: z.string(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
+});
+
+export const PayrunCalculationResponseSchema = z.object({
+  statementId: z.string(),
+  timecardId: z.string(),
+  employeeId: z.string(),
+  jurisdictionId: z.string(),
+  payPeriod: PayPeriodSchema,
+  currency: z.string(),
+  grossPay: MoneyJSONSchema,
+  totalWorkedMinutes: z.number(),
+  totalUnworkedHolidayMinutes: z.number(),
+  totalPtoMinutes: z.number(),
+  totalsByCategory: z.record(z.string(), CategoryTotalSchema),
+  ledger: PayLedgerSchema,
+  lines: z.array(PayLineResponseSchema),
+  auditTrail: z.array(AuditEntrySchema),
+});
+
+export const FieldErrorSchema = z.object({
+  path: z.string(),
+  message: z.string(),
+  code: z.string().optional(),
+});
+
+export const BatchItemResultSchema = z.object({
+  index: z.number().int(),
+  employeeId: z.string(),
+  status: z.enum(['ok', 'error']),
+  result: PayrunCalculationResponseSchema.optional(),
+  error: z
+    .object({
+      code: z.string(),
+      message: z.string(),
+      errors: z.array(FieldErrorSchema).optional(),
+    })
+    .optional(),
+});
+
+export const BatchPayrunResponseSchema = z.object({
+  results: z.array(BatchItemResultSchema),
+  summary: z.object({
+    totalCount: z.number().int(),
+    succeededCount: z.number().int(),
+    failedCount: z.number().int(),
+    totalGrossPayMinor: z.number().int(),
+    totalWorkedMinutes: z.number(),
+    totalUnworkedHolidayMinutes: z.number(),
+    totalPtoMinutes: z.number(),
+    totalsByCategory: z.record(z.string(), CategoryTotalSchema),
+  }),
+});
+
+export const BucketDeltaSchema = z.object({
+  category: z.string(),
+  beforeMinutes: z.number(),
+  afterMinutes: z.number(),
+  deltaMinutes: z.number(),
+  deltaHours: z.number(),
+  beforeAmountMinor: z.number().int(),
+  afterAmountMinor: z.number().int(),
+  deltaAmountMinor: z.number().int(),
+});
+
+export const DiffPayrunResponseSchema = z.object({
+  beforeStatementId: z.string(),
+  afterStatementId: z.string(),
+  timecardId: z.string(),
+  employeeId: z.string(),
+  currency: z.string(),
+  hasChanges: z.boolean(),
+  grossPayDeltaMinor: z.number().int(),
+  workedMinutesDelta: z.number(),
+  workedHoursDelta: z.number(),
+  bucketDeltas: z.array(BucketDeltaSchema),
+  beforeGrossPay: MoneyJSONSchema,
+  afterGrossPay: MoneyJSONSchema,
+});
+
+export const HealthResponseSchema = z.object({
+  status: z.literal('ok'),
+  engineVersion: z.string(),
+  ruleVersions: z.record(z.string(), z.string()),
+});
+
+export const RuleCatalogEntrySchema = z.object({
+  id: z.string(),
+  version: z.string(),
+  name: z.string(),
+  dailyWindowMode: DailyWindowModeSchema,
+  dailyOvertimeTiers: z.array(OvertimeTierSchema),
+  dailyWageThreshold: DailyWageThresholdSchema.optional(),
+  weeklyOvertimeThresholdMinutes: z.number().int(),
+  weeklyOvertimeMultiplier: z.string(),
+  weeklyOvertimeRuleId: z.string(),
+  consecutiveDayRule: ConsecutiveDayRuleSchema.optional(),
+});
+
+export const RulesResponseSchema = z.object({
+  engineVersion: z.string(),
+  rules: z.array(RuleCatalogEntrySchema),
+});
+
+export const ProblemDetailsSchema = z.object({
+  type: z.string(),
+  title: z.string(),
+  status: z.number().int(),
+  detail: z.string(),
+  instance: z.string(),
+  correlationId: z.string(),
+  errors: z.array(FieldErrorSchema).optional(),
+});

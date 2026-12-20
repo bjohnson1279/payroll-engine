@@ -84,6 +84,18 @@ export class HolidayCreditResolver {
     const auditEntries: Omit<AuditEntry, 'sequence'>[] = [];
     const creditAdjustments: HolidayCreditAdjustment[] = [];
 
+    // Determine which OT categories are eligible for credit offset under OFFSET_WEEKLY_OT
+    const creditableCategories = new Set<string>(['OVERTIME_WEEKLY']);
+    if (holiday.creditAgainstDailyOvertime) {
+      creditableCategories.add('OVERTIME_DAILY');
+      creditableCategories.add('DOUBLE_TIME_DAILY');
+    }
+    if (holiday.creditAgainstSeventhDayOvertime) {
+      creditableCategories.add('OVERTIME_7TH_DAY');
+      creditableCategories.add('DOUBLE_TIME_7TH_DAY');
+    }
+    const holidayPremiumCreditable = workedHolidayMultDec.gte('1.5');
+
     // 1. Upgrade qualifying worked slices on holiday dates to HOLIDAY_WORKED
     const resolvedSlices: ClassifiedSlice[] = slices.map((slice) => {
       if (!slice.isHolidayDate) return slice;
@@ -112,19 +124,40 @@ export class HolidayCreditResolver {
         };
       }
 
-      return slice;
-    });
+      if (holiday.creditMode === 'NON_PYRAMIDING') return slice;
 
-    // Determine which OT categories are eligible for credit offset under OFFSET_WEEKLY_OT
-    const creditableCategories = new Set<string>(['OVERTIME_WEEKLY']);
-    if (holiday.creditAgainstDailyOvertime) {
-      creditableCategories.add('OVERTIME_DAILY');
-      creditableCategories.add('DOUBLE_TIME_DAILY');
-    }
-    if (holiday.creditAgainstSeventhDayOvertime) {
-      creditableCategories.add('OVERTIME_7TH_DAY');
-      creditableCategories.add('DOUBLE_TIME_7TH_DAY');
-    }
+      // Holiday hours that were classified as overtime (e.g. worked after hour 40) must not
+      // lose the holiday premium, so the result does not depend on where in the week the
+      // holiday falls.
+      const otMultDec = new Decimal(slice.multiplier);
+      const holidayExtra = workedHolidayMultDec.minus(1);
+      if (holidayExtra.lte(0)) return slice;
+
+      if (
+        holiday.creditMode === 'OFFSET_WEEKLY_OT' &&
+        holidayPremiumCreditable &&
+        creditableCategories.has(slice.category)
+      ) {
+        // Creditable premium covers the overtime premium on these same hours: pay the higher.
+        if (workedHolidayMultDec.lte(otMultDec)) return slice;
+        return {
+          ...slice,
+          category: 'HOLIDAY_WORKED',
+          multiplier: holiday.workedHolidayMultiplier,
+          ruleId: 'HOLIDAY_WORKED_PREMIUM_ABSORBS_OT',
+          absorbedOvertimeMultiplier: slice.multiplier,
+        };
+      }
+
+      // STACK mode, or a premium/category that is not creditable: pay both premiums.
+      return {
+        ...slice,
+        category: 'HOLIDAY_WORKED',
+        multiplier: otMultDec.add(holidayExtra).toString(),
+        ruleId: 'HOLIDAY_WORKED_PREMIUM_STACKED_OT',
+        stackedOvertimeMultiplier: slice.multiplier,
+      };
+    });
 
     // 2. Group by workweek for credit / stacking resolution
     const workweeks = new Set<string>();
@@ -183,7 +216,11 @@ export class HolidayCreditResolver {
         // Compute creditable extra premium from worked holiday hours: (multiplier - 1.0) * sliceRate * hours
         let availableHolidayExtraExact = new Decimal(0);
         for (const hs of holidayWorkedSlices) {
-          const extraMult = new Decimal(hs.multiplier).minus(1);
+          // Holiday premium only (excluding any stacked OT premium), less the part already
+          // used to satisfy the overtime premium on the same hours.
+          const extraMult = hs.absorbedOvertimeMultiplier
+            ? new Decimal(hs.multiplier).minus(hs.absorbedOvertimeMultiplier)
+            : workedHolidayMultDec.minus(1);
           if (extraMult.gt(0)) {
             const sliceRateMinor = hs.hourlyRateMinor ?? timecard.hourlyRate.minorUnits;
             availableHolidayExtraExact = availableHolidayExtraExact.add(

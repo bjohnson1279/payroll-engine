@@ -7,6 +7,12 @@ export interface TimecardProps {
   readonly employeeId: string;
   readonly hourlyRate: Money;
   readonly intervals: readonly WorkInterval[];
+  /**
+   * IDs of intervals from a prior pay period that fall in a workweek shared with this
+   * period. They count toward overtime thresholds, consecutive-day streaks and the
+   * regular rate, but were already paid and produce no pay lines here.
+   */
+  readonly carryInIntervalIds?: readonly string[];
 }
 
 export class Timecard {
@@ -14,12 +20,14 @@ export class Timecard {
   public readonly employeeId: string;
   public readonly hourlyRate: Money;
   public readonly intervals: readonly WorkInterval[];
+  public readonly carryInIntervalIds: ReadonlySet<string>;
 
   private constructor(props: TimecardProps) {
     this.id = props.id;
     this.employeeId = props.employeeId;
     this.hourlyRate = props.hourlyRate;
     this.intervals = props.intervals;
+    this.carryInIntervalIds = new Set(props.carryInIntervalIds ?? []);
   }
 
   static create(props: TimecardProps): Timecard {
@@ -42,6 +50,11 @@ export class Timecard {
         throw new DomainValidationError(`Duplicate WorkInterval id in timecard: "${interval.id}"`);
       }
       seenIds.add(interval.id);
+    }
+    for (const carryInId of props.carryInIntervalIds ?? []) {
+      if (!seenIds.has(carryInId)) {
+        throw new DomainValidationError(`Unknown carry-in interval id: "${carryInId}"`);
+      }
     }
 
     // Sort deterministically by (startMillis, endMillis, id)

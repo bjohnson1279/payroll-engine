@@ -41,6 +41,15 @@
      - Optional flags `creditAgainstDailyOvertime` and `creditAgainstSeventhDayOvertime` (both default `false`) allow qualifying worked-holiday premiums to credit against `OVERTIME_DAILY`/`DOUBLE_TIME_DAILY` and `OVERTIME_7TH_DAY`/`DOUBLE_TIME_7TH_DAY` in the same workweek.
      - In multi-rate workweeks, extra OT premiums are computed using the workweek's exact `Decimal` weighted-average regular rate.
      - The credit offset is always capped at the eligible overtime premium owed so total pay never drops below straight-time for actual hours worked.
+   - Worked-holiday hours that are also overtime hours (e.g. a holiday worked after hour 40) keep the holiday premium, so pay does not depend on where in the week the holiday falls:
+     - `STACK` (and non-creditable premiums or categories under `OFFSET_WEEKLY_OT`) pays both premiums (`HOLIDAY_WORKED_PREMIUM_STACKED_OT`, multiplier = holiday + OT − 1).
+     - `OFFSET_WEEKLY_OT` with a creditable (`>= 1.5x`) premium pays the higher of the two (`HOLIDAY_WORKED_PREMIUM_ABSORBS_OT`); only the premium left over after covering those hours' own overtime is credited against other overtime.
+   - A worked-holiday premium below 1.5x is not excludable under FLSA §7(e)(6)/(7), so it is included in the workweek's weighted-average regular rate.
 
-6. **Timestamp & Timezone Precision**
+6. **Pay Periods & Shared Workweeks**
+   - Every `entries` item must start (local date) within `payPeriod`.
+   - When a pay period begins mid-workweek, earlier hours from that workweek go in `priorPeriodEntries` (starting within 7 days before `payPeriod.startDate`). They count toward daily/weekly thresholds, consecutive-day streaks and the regular rate, but produce no pay lines.
+   - In `ROLLING_24H` mode, a shift crossing the workweek start is split so each hour counts in the workweek in which it was worked.
+
+7. **Timestamp & Timezone Precision**
    - `WorkInterval.create` requires explicit ISO-8601 UTC (`Z`/`z`) or numeric offset (`±HH:MM` / `±HHMM`) designators on `startUtc` and `endUtc`, rejecting ambiguous offset-less local wall-clock strings with a `DomainValidationError` (`422` over HTTP).

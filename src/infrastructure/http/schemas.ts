@@ -133,6 +133,12 @@ export const CalculatePayrunRequestSchema = z
     workweek: WorkweekConfigSchema.optional(),
     holiday: HolidayPolicySchema.optional(),
     entries: z.array(TimeEntrySchema),
+    priorPeriodEntries: z
+      .array(TimeEntrySchema)
+      .optional()
+      .describe(
+        'Prior-period entries in a workweek shared with this pay period (starting within 7 days before payPeriod.startDate). Counted toward overtime thresholds and the regular rate but not paid again.',
+      ),
   })
   .refine(
     (data) =>

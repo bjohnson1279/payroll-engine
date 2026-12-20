@@ -1,0 +1,27 @@
+{
+  "name": "payroll-calc-engine",
+  "version": "1.0.0",
+  "description": "Deterministic, auditable hourly payroll and overtime calculation engine using DDD and data-driven jurisdiction policies.",
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "cli": "tsx src/infrastructure/cli.ts",
+    "server": "tsx src/infrastructure/http/start.ts"
+  },
+  "dependencies": {
+    "decimal.js": "^10.4.3",
+    "fastify": "^5.2.1",
+    "luxon": "^3.5.0",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "@types/luxon": "^3.4.2",
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}

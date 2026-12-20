@@ -41,7 +41,7 @@
       "HOLIDAY_WORKED": { "minutes": 480, "amountMinor": 40000 },
       "REGULAR": { "minutes": 1920, "amountMinor": 80000 },
       "OVERTIME_WEEKLY": { "minutes": 360, "amountMinor": 22500 },
-      "HOLIDAY_CREDIT_OFFSET": { "minutes": 0, "amountMinor": -7500 }
+      "HOLIDAY_CREDIT_OFFSET": { "minutes": 360, "amountMinor": -7500 }
     },
     "requiredRuleIds": [
       "FLSA_WEEKLY_OT_40H",

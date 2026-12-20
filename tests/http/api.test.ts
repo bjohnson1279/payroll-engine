@@ -628,4 +628,91 @@ describe('Payroll Engine HTTP API (/api/v1)', () => {
     expect(overridden.statusCode).toBe(200);
     expect(overridden.json().grossPay.minorUnits).toBe(12000);
   });
+
+  describe('nondiscretionary bonus true-up', () => {
+    const basePayload = {
+      employeeId: 'emp-bonus',
+      payPeriod: { startDate: '2026-07-06', endDate: '2026-07-12' },
+      timezone: 'America/Los_Angeles',
+      baseRateMinor: 2000,
+      jurisdictionCode: 'US-FLSA',
+    };
+    // 10h shifts: 15:00Z-01:00Z next day.
+    const entries = ['06', '07', '08', '09', '10'].map((d) => ({
+      id: `shift-${d}`,
+      startUtc: `2026-07-${d}T15:00:00Z`,
+      endUtc: `2026-07-${String(Number(d) + 1).padStart(2, '0')}T01:00:00Z`,
+      kind: 'WORKED' as const,
+    }));
+
+    it('pays the bonus, trues up prior-week overtime and returns workweekHours', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/payruns/calculate',
+        payload: {
+          ...basePayload,
+          entries,
+          bonuses: [
+            {
+              id: 'q3-attendance',
+              amountMinor: 26000,
+              bonusType: 'PRODUCTION',
+              paidOn: '2026-07-10',
+              earnedWorkweekKeys: ['2026-06-22', '2026-06-29', '2026-07-06'],
+            },
+          ],
+          priorWorkweeks: [
+            { workweekKey: '2026-06-22', workedMinutes: 2700, overtime: [{ multiplier: '1.5', minutes: 300 }] },
+            { workweekKey: '2026-06-29', workedMinutes: 2400, overtime: [] },
+          ],
+        },
+      });
+
+      expect(res.statusCode).toBe(200);
+      const body = res.json();
+      expect(body.totalsByCategory['NONDISCRETIONARY_BONUS'].amountMinor).toBe(26000);
+      expect(body.totalsByCategory['BONUS_OVERTIME_TRUE_UP']).toEqual({ minutes: 900, amountMinor: 481 + 867 });
+      expect(body.grossPay.minorUnits).toBe(110000 + 26000 + 481 + 867);
+      expect(body.workweekHours).toEqual([
+        { workweekKey: '2026-07-06', workedMinutes: 3000, overtime: [{ multiplier: '1.5', minutes: 600 }] },
+      ]);
+    });
+
+    it('returns 422 when a bonus week has no hours supplied', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/payruns/calculate',
+        payload: {
+          ...basePayload,
+          entries,
+          bonuses: [
+            {
+              id: 'b',
+              amountMinor: 5000,
+              bonusType: 'FLAT_SUM',
+              paidOn: '2026-07-10',
+              earnedWorkweekKeys: ['2026-06-29', '2026-07-06'],
+            },
+          ],
+        },
+      });
+      expect(res.statusCode).toBe(422);
+      expect(res.json().detail).toContain('priorWorkweeks');
+    });
+
+    it('returns 422 when the bonus is paid outside the pay period', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/payruns/calculate',
+        payload: {
+          ...basePayload,
+          entries,
+          bonuses: [
+            { id: 'b', amountMinor: 5000, bonusType: 'FLAT_SUM', paidOn: '2026-07-20', earnedWorkweekKeys: ['2026-07-06'] },
+          ],
+        },
+      });
+      expect(res.statusCode).toBe(422);
+    });
+  });
 });

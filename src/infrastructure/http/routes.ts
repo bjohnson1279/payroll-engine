@@ -278,6 +278,7 @@ function toMutablePayrunResponse(output: PayrunCalculationOutput) {
       entries: [...output.ledger.entries],
     },
     lines: [...output.lines],
+    workweekHours: output.workweekHours.map((w) => ({ ...w, overtime: [...w.overtime] })),
     auditTrail: output.auditTrail.map((entry) => ({
       ...entry,
       metadata: entry.metadata ? { ...entry.metadata } : undefined,

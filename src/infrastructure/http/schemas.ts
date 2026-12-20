@@ -16,6 +16,8 @@ export const PayCategorySchema = z.enum([
   'HOLIDAY_WORKED',
   'HOLIDAY_CREDIT_OFFSET',
   'PTO',
+  'NONDISCRETIONARY_BONUS',
+  'BONUS_OVERTIME_TRUE_UP',
 ]);
 
 export const RoundingModeSchema = z.enum(['HALF_EVEN', 'HALF_UP']);
@@ -42,6 +44,45 @@ export const TimeEntrySchema = z.object({
   kind: WorkIntervalKindSchema,
   rateCode: z.string().min(1).optional(),
   rateMinor: z.number().int().nonnegative().optional(),
+});
+
+export const BonusSchema = z.object({
+  id: z.string().min(1),
+  amountMinor: z.number().int().positive(),
+  bonusType: z
+    .enum(['FLAT_SUM', 'PRODUCTION'])
+    .describe(
+      'FLAT_SUM: fixed amount (attendance, safety, retention). PRODUCTION: varies with output or earnings. Only changes the result where the jurisdiction has a flat-sum rule (US-CA).',
+    ),
+  paidOn: z.string().regex(ISO_DATE_REGEX, 'Must be YYYY-MM-DD').describe('Date the bonus is paid; must fall in payPeriod.'),
+  earnedWorkweekKeys: z
+    .array(z.string().regex(ISO_DATE_REGEX, 'Must be YYYY-MM-DD'))
+    .min(1)
+    .describe(
+      'Workweeks (local start date of each workweek) the bonus was earned over. Weeks outside this pay run must be supplied in priorWorkweeks.',
+    ),
+  allocation: z
+    .enum(['EQUAL_PER_WEEK', 'EQUAL_PER_HOUR'])
+    .optional()
+    .describe('How the bonus is spread over its workweeks (29 CFR 778.209(b)). Default EQUAL_PER_WEEK.'),
+  description: z.string().optional(),
+});
+
+export const WorkweekHoursSchema = z.object({
+  workweekKey: z.string().regex(ISO_DATE_REGEX, 'Must be YYYY-MM-DD'),
+  workedMinutes: z.number().int().nonnegative(),
+  overtime: z.array(
+    z.object({
+      multiplier: z.string().regex(DECIMAL_STRING_REGEX, 'Must be a decimal string'),
+      minutes: z.number().int().nonnegative(),
+    }),
+  ),
+});
+
+export const FlatSumBonusOvertimeSchema = z.object({
+  method: z.literal('NON_OVERTIME_HOURS_FULL_MULTIPLIER'),
+  ruleId: z.string().min(1),
+  description: z.string().optional(),
 });
 
 export const OvertimeTierSchema = z.object({
@@ -124,6 +165,9 @@ export const PolicyOverridesSchema = z.object({
     .describe(
       'Replace the jurisdiction minimum wage (e.g., a higher local ordinance), or null to disable the check.',
     ),
+  flatSumBonusOvertime: FlatSumBonusOvertimeSchema.nullable()
+    .optional()
+    .describe('Replace the flat-sum bonus overtime rule, or null to use the FLSA method.'),
 });
 
 export const WorkweekConfigSchema = z.object({
@@ -173,6 +217,18 @@ export const CalculatePayrunRequestSchema = z
       .optional()
       .describe(
         'Longest single entry accepted, in minutes (default 1440 = 24h). Longer entries are rejected as likely missed clock-outs.',
+      ),
+    bonuses: z
+      .array(BonusSchema)
+      .optional()
+      .describe(
+        'Nondiscretionary bonuses paid in this pay run. Each is included in the regular rate of the workweeks it was earned in, and the extra overtime it creates is paid as BONUS_OVERTIME_TRUE_UP lines.',
+      ),
+    priorWorkweeks: z
+      .array(WorkweekHoursSchema)
+      .optional()
+      .describe(
+        "Hours of earlier workweeks a bonus was earned in, for the overtime true-up. Pass back the workweekHours of the pay runs that covered those weeks (the latest run for a week split across two pay periods).",
       ),
   })
   .refine(
@@ -273,6 +329,9 @@ export const PayrunCalculationResponseSchema = z.object({
   totalsByCategory: z.record(z.string(), CategoryTotalSchema),
   ledger: PayLedgerSchema,
   lines: z.array(PayLineResponseSchema),
+  workweekHours: z
+    .array(WorkweekHoursSchema)
+    .describe('Worked and overtime minutes per workweek. Store to pass back as priorWorkweeks.'),
   auditTrail: z.array(AuditEntrySchema),
 });
 
@@ -365,6 +424,7 @@ export const RuleCatalogEntrySchema = z.object({
   consecutiveDayRule: ConsecutiveDayRuleSchema.optional(),
   consecutiveHoursRule: ConsecutiveHoursRuleSchema.optional(),
   minimumWage: MinimumWageRuleSchema.optional(),
+  flatSumBonusOvertime: FlatSumBonusOvertimeSchema.optional(),
 });
 
 export const RulesResponseSchema = z.object({

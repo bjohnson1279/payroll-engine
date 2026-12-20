@@ -14,7 +14,19 @@ export type PayCategory =
   | 'HOLIDAY_UNWORKED'
   | 'HOLIDAY_WORKED'
   | 'HOLIDAY_CREDIT_OFFSET'
-  | 'PTO';
+  | 'PTO'
+  | 'NONDISCRETIONARY_BONUS'
+  | 'BONUS_OVERTIME_TRUE_UP';
+
+/**
+ * FLAT_SUM: a fixed amount not tied to output or earnings (attendance, safety, retention).
+ * PRODUCTION: varies with output, sales or earnings. The distinction only matters where a
+ * jurisdiction prices flat-sum bonuses differently (California, Alvarado v. Dart Container).
+ */
+export type BonusType = 'FLAT_SUM' | 'PRODUCTION';
+
+/** 29 CFR §778.209(b): when a bonus cannot be traced to specific weeks, spread it equally. */
+export type BonusAllocationMethod = 'EQUAL_PER_WEEK' | 'EQUAL_PER_HOUR';
 
 export type WorkIntervalKind = 'WORKED' | 'UNWORKED_HOLIDAY' | 'PTO';
 

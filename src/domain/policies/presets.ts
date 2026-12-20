@@ -48,6 +48,12 @@ export const US_CA_JURISDICTION: JurisdictionPolicy = {
     ruleId: 'CA_STATE_MINIMUM_WAGE',
     schedule: [{ effectiveDate: '2025-01-01', hourlyMinor: 1650 }, { effectiveDate: '2026-01-01', hourlyMinor: 1690 }],
   },
+  flatSumBonusOvertime: {
+    method: 'NON_OVERTIME_HOURS_FULL_MULTIPLIER',
+    ruleId: 'CA_ALVARADO_FLAT_SUM_BONUS',
+    description:
+      'Alvarado v. Dart Container (Cal. 2018): flat-sum bonus divided by non-overtime hours, paid at the full OT multiplier',
+  },
   consecutiveDayRule: {
     consecutiveDayNumber: 7,
     ruleId: 'CA_7TH_CONSECUTIVE_DAY',
@@ -252,6 +258,10 @@ export function applyJurisdictionOverrides(
       overrides.minimumWage === null
         ? undefined
         : (overrides.minimumWage ?? base.minimumWage),
+    flatSumBonusOvertime:
+      overrides.flatSumBonusOvertime === null
+        ? undefined
+        : (overrides.flatSumBonusOvertime ?? base.flatSumBonusOvertime),
     alternativeWorkweek:
       overrides.alternativeWorkweek === null
         ? undefined

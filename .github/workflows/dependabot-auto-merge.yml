@@ -1,0 +1,61 @@
+name: Dependabot Auto-Merge & Auto-Update
+
+on:
+  pull_request_target:
+    types:
+      - opened
+      - reopened
+      - synchronize
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  auto-merge:
+    name: Enable Auto-Merge for Dependabot PRs
+    if: github.event_name == 'pull_request_target' && github.actor == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enable auto-merge once required CI checks pass
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          gh pr merge --auto --squash "$PR_URL"
+
+  auto-update:
+    name: Auto-Update Open Dependabot PRs on Push to Main
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Rebase out-of-date Dependabot PRs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          PRS=$(gh pr list \
+            --repo "$REPO" \
+            --author "app/dependabot" \
+            --state open \
+            --json number,mergeStateStatus,comments \
+            --jq '.[] | select(.mergeStateStatus == "BEHIND" or .mergeStateStatus == "DIRTY") | {number, lastComment: (.comments[-1].body // "")} | @base64')
+
+          for row in $PRS; do
+            _jq() {
+              echo "$row" | base64 --decode | jq -r "$1"
+            }
+            PR_NUM=$(_jq '.number')
+            LAST_COMMENT=$(_jq '.lastComment')
+
+            if [ "$LAST_COMMENT" = "@dependabot rebase" ]; then
+              echo "PR #$PR_NUM already has a pending @dependabot rebase comment; skipping."
+              continue
+            fi
+
+            echo "Requesting Dependabot rebase for PR #$PR_NUM..."
+            gh pr comment "$PR_NUM" --repo "$REPO" --body "@dependabot rebase"
+          done

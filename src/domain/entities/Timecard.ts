@@ -13,7 +13,14 @@ export interface TimecardProps {
    * regular rate, but were already paid and produce no pay lines here.
    */
   readonly carryInIntervalIds?: readonly string[];
+  /**
+   * Longest single interval accepted, in minutes (default 1440 = 24h). Longer intervals are
+   * almost always missed clock-outs and are rejected rather than paid.
+   */
+  readonly maxIntervalMinutes?: number;
 }
+
+export const DEFAULT_MAX_INTERVAL_MINUTES = 1440;
 
 export class Timecard {
   public readonly id: string;
@@ -43,6 +50,20 @@ export class Timecard {
       );
     }
 
+    const maxIntervalMinutes = props.maxIntervalMinutes ?? DEFAULT_MAX_INTERVAL_MINUTES;
+    if (!Number.isFinite(maxIntervalMinutes) || maxIntervalMinutes <= 0) {
+      throw new DomainValidationError(
+        `Timecard maxIntervalMinutes must be a positive number, received: ${maxIntervalMinutes}`,
+      );
+    }
+    for (const interval of props.intervals) {
+      if (interval.durationMinutes() > maxIntervalMinutes) {
+        throw new DomainValidationError(
+          `WorkInterval "${interval.id}" lasts ${interval.durationMinutes() / 60}h, longer than the ${maxIntervalMinutes / 60}h maximum (likely a missed clock-out)`,
+        );
+      }
+    }
+
     // Check duplicate interval IDs
     const seenIds = new Set<string>();
     for (const interval of props.intervals) {
@@ -66,16 +87,21 @@ export class Timecard {
       return a.id.localeCompare(b.id);
     });
 
-    // Reject overlapping WORKED intervals
-    let prevWorked: WorkInterval | undefined;
+    // Reject overlapping intervals of any kind: worked, PTO and unworked holiday time
+    // covering the same minutes would be paid twice.
+    let latestEnding: WorkInterval | undefined;
     for (const interval of sorted) {
-      if (interval.kind === 'WORKED') {
-        if (prevWorked && interval.startMillis() < prevWorked.endMillis()) {
-          throw new DomainValidationError(
-            `Overlapping WORKED intervals: "${prevWorked.id}" and "${interval.id}"`,
-          );
-        }
-        prevWorked = interval;
+      if (latestEnding && interval.startMillis() < latestEnding.endMillis()) {
+        const kinds =
+          latestEnding.kind === interval.kind
+            ? interval.kind
+            : `${latestEnding.kind} and ${interval.kind}`;
+        throw new DomainValidationError(
+          `Overlapping ${kinds} intervals: "${latestEnding.id}" and "${interval.id}"`,
+        );
+      }
+      if (!latestEnding || interval.endMillis() > latestEnding.endMillis()) {
+        latestEnding = interval;
       }
     }
 

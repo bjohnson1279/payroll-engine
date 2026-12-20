@@ -65,6 +65,27 @@ export const ConsecutiveDayRuleSchema = z.object({
   ruleId: z.string().min(1),
 });
 
+export const ConsecutiveHoursRuleSchema = z.object({
+  afterMinutes: z.number().int().positive(),
+  multiplier: z.string().regex(DECIMAL_STRING_REGEX),
+  category: PayCategorySchema,
+  ruleId: z.string().min(1),
+  breakToleranceMinutes: z.number().int().nonnegative(),
+});
+
+export const MinimumWageRuleSchema = z.object({
+  schedule: z
+    .array(
+      z.object({
+        effectiveDate: z.string().regex(ISO_DATE_REGEX),
+        hourlyMinor: z.number().int().nonnegative(),
+      }),
+    )
+    .min(1),
+  ruleId: z.string().min(1),
+  description: z.string().optional(),
+});
+
 export const AlternativeWorkweekSchema = z.object({
   enabled: z.boolean(),
   dailyStraightTimeLimitMinutes: z.number().int().positive(),
@@ -95,8 +116,14 @@ export const PolicyOverridesSchema = z.object({
   weeklyOvertimeMultiplier: z.string().regex(DECIMAL_STRING_REGEX).optional(),
   weeklyOvertimeRuleId: z.string().min(1).optional(),
   consecutiveDayRule: ConsecutiveDayRuleSchema.nullable().optional(),
+  consecutiveHoursRule: ConsecutiveHoursRuleSchema.nullable().optional(),
   alternativeWorkweek: AlternativeWorkweekSchema.nullable().optional(),
   employerCoverage: EmployerCoverageOverrideSchema.nullable().optional(),
+  minimumWage: MinimumWageRuleSchema.nullable()
+    .optional()
+    .describe(
+      'Replace the jurisdiction minimum wage (e.g., a higher local ordinance), or null to disable the check.',
+    ),
 });
 
 export const WorkweekConfigSchema = z.object({
@@ -138,6 +165,14 @@ export const CalculatePayrunRequestSchema = z
       .optional()
       .describe(
         'Prior-period entries in a workweek shared with this pay period (starting within 7 days before payPeriod.startDate). Counted toward overtime thresholds and the regular rate but not paid again.',
+      ),
+    maxIntervalMinutes: z
+      .number()
+      .int()
+      .positive()
+      .optional()
+      .describe(
+        'Longest single entry accepted, in minutes (default 1440 = 24h). Longer entries are rejected as likely missed clock-outs.',
       ),
   })
   .refine(
@@ -328,6 +363,8 @@ export const RuleCatalogEntrySchema = z.object({
   weeklyOvertimeMultiplier: z.string(),
   weeklyOvertimeRuleId: z.string(),
   consecutiveDayRule: ConsecutiveDayRuleSchema.optional(),
+  consecutiveHoursRule: ConsecutiveHoursRuleSchema.optional(),
+  minimumWage: MinimumWageRuleSchema.optional(),
 });
 
 export const RulesResponseSchema = z.object({

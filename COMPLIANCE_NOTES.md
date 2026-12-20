@@ -30,7 +30,7 @@
 
 4. **Alaska (`US-AK`), Colorado (`US-CO`), and Puerto Rico (`PR`)**
    - `US-AK`: Models 8h/day 1.5x and 40h/week 1.5x, with optional `EmployerCoverageOverride` for small-employer thresholds (e.g., `< 4` employees).
-   - `US-CO`: Models COMPS Order 12h/day 1.5x and 40h/week 1.5x. (Consecutive-hour shifts spanning midnight and rest/meal period rules may require additional configuration.)
+   - `US-CO`: Models COMPS Order 12h/day 1.5x, 40h/week 1.5x, and 1.5x after 12 consecutive hours regardless of workday or midnight boundaries (`CO_CONSECUTIVE_12H_OT`, Rule 4.1.1). Gaps of up to 60 minutes between entries (`breakToleranceMinutes`, e.g. a duty-free meal period) are not counted but do not break the run; longer gaps start a new run. Hours already at a daily premium are not paid twice. Rest/meal period premium rules are not modeled.
    - `PR`: Models 8h/day 1.5x, 40h/week 1.5x, and 7th consecutive rest-day 1.5x (legacy pre-2017 hire 2.0x tiers can be configured via `applyJurisdictionOverrides`).
 
 5. **Holiday & Premium Pay Credit Rules**
@@ -51,5 +51,14 @@
    - When a pay period begins mid-workweek, earlier hours from that workweek go in `priorPeriodEntries` (starting within 7 days before `payPeriod.startDate`). They count toward daily/weekly thresholds, consecutive-day streaks and the regular rate, but produce no pay lines.
    - In `ROLLING_24H` mode, a shift crossing the workweek start is split so each hour counts in the workweek in which it was worked.
 
-7. **Timestamp & Timezone Precision**
+7. **Minimum Wage Floor**
+   - Every preset carries a dated `minimumWage` schedule (illustrative 2026 baseline: FLSA $7.25, CA $16.90, NV $12.00, AK $13.00 then $14.00 from 2026-07-01 and $15.00 from 2027-07-01, CO $15.16, PR $10.50). The rate in effect on each worked hour's local date applies.
+   - Any worked hour paid below the floor (base rate or shift-specific rate) rejects the payrun with a `DomainValidationError` (`422` over HTTP). The check is per hour, not averaged across the workweek, which is the stricter state-law standard; FLSA alone allows workweek averaging.
+   - City and county ordinances (e.g. Denver, San Francisco, Los Angeles) are not built in: supply them with `policyOverrides.minimumWage`, which replaces the preset schedule. `minimumWage: null` disables the check (e.g. for tipped employees, since tip credits are not modeled).
+
+8. **Input Safeguards**
+   - Intervals of any kind (`WORKED`, `PTO`, `UNWORKED_HOLIDAY`) may not overlap, so the same minutes are never paid twice. Back-to-back intervals are allowed.
+   - A single interval longer than `maxIntervalMinutes` (default 1440 = 24h) is rejected as a likely missed clock-out.
+
+9. **Timestamp & Timezone Precision**
    - `WorkInterval.create` requires explicit ISO-8601 UTC (`Z`/`z`) or numeric offset (`±HH:MM` / `±HHMM`) designators on `startUtc` and `endUtc`, rejecting ambiguous offset-less local wall-clock strings with a `DomainValidationError` (`422` over HTTP).

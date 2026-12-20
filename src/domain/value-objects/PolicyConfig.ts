@@ -18,6 +18,35 @@ export interface DailyWageThresholdRule {
   readonly ruleId: string;
 }
 
+export interface MinimumWageStep {
+  /** Local YYYY-MM-DD date the rate takes effect (inclusive). */
+  readonly effectiveDate: string;
+  readonly hourlyMinor: number;
+}
+
+export interface MinimumWageRule {
+  /** Rate steps; the latest step whose effectiveDate is on or before a worked date applies. */
+  readonly schedule: readonly MinimumWageStep[];
+  readonly ruleId: string;
+  readonly description?: string;
+}
+
+/**
+ * Overtime after N consecutive worked hours regardless of the workday boundary
+ * (e.g., Colorado COMPS Order Rule 4.1.1: over 12 consecutive hours).
+ */
+export interface ConsecutiveHoursRule {
+  readonly afterMinutes: number;
+  readonly multiplier: string;
+  readonly category: PayCategory;
+  readonly ruleId: string;
+  /**
+   * Gaps between worked intervals up to this many minutes (e.g., a duty-free meal period)
+   * do not break the consecutive run; the gap itself is not counted as worked time.
+   */
+  readonly breakToleranceMinutes: number;
+}
+
 export interface ConsecutiveDayRule {
   readonly consecutiveDayNumber: number;
   readonly tiers: readonly OvertimeTier[];
@@ -72,8 +101,11 @@ export interface StateLocalOverrideHooks {
   readonly weeklyOvertimeMultiplier?: string;
   readonly weeklyOvertimeRuleId?: string;
   readonly consecutiveDayRule?: ConsecutiveDayRule | null;
+  readonly consecutiveHoursRule?: ConsecutiveHoursRule | null;
   readonly alternativeWorkweek?: AlternativeWorkweekConfig | null;
   readonly employerCoverage?: EmployerCoverageOverride | null;
+  /** Replace the minimum wage (e.g., a higher city/county ordinance), or null to disable the check. */
+  readonly minimumWage?: MinimumWageRule | null;
 }
 
 export interface JurisdictionPolicy {
@@ -86,8 +118,10 @@ export interface JurisdictionPolicy {
   readonly weeklyOvertimeMultiplier: string;
   readonly weeklyOvertimeRuleId: string;
   readonly consecutiveDayRule?: ConsecutiveDayRule;
+  readonly consecutiveHoursRule?: ConsecutiveHoursRule;
   readonly alternativeWorkweek?: AlternativeWorkweekConfig;
   readonly employerCoverage?: EmployerCoverageOverride;
+  readonly minimumWage?: MinimumWageRule;
   readonly appliedOverrides?: readonly string[];
 }
 

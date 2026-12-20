@@ -12,6 +12,7 @@ Deterministic, auditable hourly payroll and overtime calculation engine built wi
 - **Holiday Policies:**
   - Unworked holiday pay (`UNWORKED_HOLIDAY`) is excluded from overtime hour thresholds and regular-rate OT base by default (configurable).
   - Worked holiday premiums support explicit `NON_PYRAMIDING`, `OFFSET_WEEKLY_OT` (FLSA §7(e)(6)/§7(h) style negative `HOLIDAY_CREDIT_OFFSET` line capped at weekly OT premium owed), and `STACK` modes.
+- **Input Safeguards:** Worked hours below the jurisdiction minimum wage, overlapping worked/PTO/holiday intervals, and single intervals over 24h (configurable via `maxIntervalMinutes`) are rejected with `422` instead of being paid.
 - **Determinism & Auditability:** Recalculating the same inputs (regardless of entry ordering) produces byte-for-byte identical `PayStatement`s, and every pay line links to an `AuditEntry` explaining the rule, hours, multiplier, and credit/rounding decision.
 
 ## Architecture

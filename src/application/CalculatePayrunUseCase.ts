@@ -25,12 +25,12 @@ import {
 export const ENGINE_VERSION = '1.0.0';
 
 export const RULE_VERSIONS: Readonly<Record<string, string>> = {
-  'US-FLSA': '2026.1',
-  'US-CA': '2026.1',
-  'US-NV': '2026.1',
-  'US-AK': '2026.1',
-  'US-CO': '2026.1',
-  PR: '2026.1',
+  'US-FLSA': '2026.2',
+  'US-CA': '2026.2',
+  'US-NV': '2026.2',
+  'US-AK': '2026.2',
+  'US-CO': '2026.2',
+  PR: '2026.2',
 };
 
 export interface PayPeriodInput {
@@ -75,6 +75,8 @@ export interface CalculatePayrunInput {
    * thresholds, consecutive-day streaks and the regular rate, but are not paid again.
    */
   readonly priorPeriodEntries?: readonly PayrunTimeEntryInput[];
+  /** Longest single entry accepted, in minutes (default 1440 = 24h). */
+  readonly maxIntervalMinutes?: number;
 }
 
 export interface SerializablePayLine {
@@ -166,6 +168,8 @@ export interface RuleCatalogEntry {
   readonly weeklyOvertimeMultiplier: string;
   readonly weeklyOvertimeRuleId: string;
   readonly consecutiveDayRule?: JurisdictionPolicy['consecutiveDayRule'];
+  readonly consecutiveHoursRule?: JurisdictionPolicy['consecutiveHoursRule'];
+  readonly minimumWage?: JurisdictionPolicy['minimumWage'];
 }
 
 function serializeStatement(
@@ -206,7 +210,7 @@ export class CalculatePayrunUseCase {
   listRules(): readonly RuleCatalogEntry[] {
     return Object.values(JURISDICTION_PRESETS).map((preset) => ({
       id: preset.id,
-      version: RULE_VERSIONS[preset.id] ?? '2026.1',
+      version: RULE_VERSIONS[preset.id] ?? '2026.2',
       name: preset.name,
       dailyWindowMode: preset.dailyWindowMode,
       dailyOvertimeTiers: preset.dailyOvertimeTiers,
@@ -215,6 +219,8 @@ export class CalculatePayrunUseCase {
       weeklyOvertimeMultiplier: preset.weeklyOvertimeMultiplier,
       weeklyOvertimeRuleId: preset.weeklyOvertimeRuleId,
       consecutiveDayRule: preset.consecutiveDayRule,
+      consecutiveHoursRule: preset.consecutiveHoursRule,
+      minimumWage: preset.minimumWage,
     }));
   }
 
@@ -325,6 +331,7 @@ export class CalculatePayrunUseCase {
       hourlyRate,
       intervals: [...intervals, ...carryInIntervals],
       carryInIntervalIds: carryInIntervals.map((i) => i.id),
+      maxIntervalMinutes: input.maxIntervalMinutes,
     });
 
     return this.engine.calculate(timecard, policy);

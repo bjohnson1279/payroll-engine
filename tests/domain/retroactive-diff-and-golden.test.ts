@@ -97,7 +97,7 @@ describe('Retroactive Punch Edit Diffs & Golden-Fixture Ledger Verification', ()
     const tc = Timecard.create({
       id: 'tc-policy-diff',
       employeeId: 'emp-pd-1',
-      hourlyRate: Money.fromMinorUnits(1600, 'USD'),
+      hourlyRate: Money.fromMinorUnits(1700, 'USD'),
       intervals: [
         WorkInterval.create({
           id: 'mon',

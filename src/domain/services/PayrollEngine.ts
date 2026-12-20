@@ -13,7 +13,8 @@ import type {
 import type { Timecard } from '../entities/Timecard.js';
 import type { AuditEntry } from '../value-objects/AuditEntry.js';
 import { Money } from '../value-objects/Money.js';
-import type { PolicyConfig } from '../value-objects/PolicyConfig.js';
+import type { MinimumWageRule, PolicyConfig } from '../value-objects/PolicyConfig.js';
+import { DomainValidationError } from '../types.js';
 import { HolidayCreditResolver } from './HolidayCreditResolver.js';
 import { OvertimeClassifier } from './OvertimeClassifier.js';
 
@@ -144,8 +145,53 @@ export class PayrollEngine {
     return result;
   }
 
+  /** Minimum hourly rate (minor units) in effect on a local date, or undefined if none yet. */
+  static minimumWageOn(rule: MinimumWageRule, localDate: string): number | undefined {
+    let rate: number | undefined;
+    let rateDate = '';
+    for (const step of rule.schedule) {
+      if (step.effectiveDate <= localDate && step.effectiveDate >= rateDate) {
+        rate = step.hourlyMinor;
+        rateDate = step.effectiveDate;
+      }
+    }
+    return rate;
+  }
+
+  /**
+   * Rejects a payrun when any worked hour is paid below the jurisdiction minimum wage in
+   * effect on that date. Checked per hour (not averaged across the workweek), which is the
+   * stricter state-law standard.
+   */
+  private assertMinimumWage(
+    slices: readonly {
+      sourceIntervalId: string;
+      localDate: string;
+      category: string;
+      hourlyRateMinor?: number;
+    }[],
+    timecard: Timecard,
+    policy: PolicyConfig,
+  ): void {
+    const rule = policy.jurisdiction.minimumWage;
+    if (!rule) return;
+    for (const slice of slices) {
+      if (slice.category === 'HOLIDAY_UNWORKED' || slice.category === 'PTO') continue;
+      if (timecard.carryInIntervalIds.has(slice.sourceIntervalId)) continue;
+      const minimum = PayrollEngine.minimumWageOn(rule, slice.localDate);
+      if (minimum === undefined) continue;
+      const rate = slice.hourlyRateMinor ?? timecard.hourlyRate.minorUnits;
+      if (rate < minimum) {
+        throw new DomainValidationError(
+          `Entry "${slice.sourceIntervalId}" on ${slice.localDate} is paid $${(rate / 100).toFixed(2)}/hr, below the ${policy.jurisdiction.id} minimum wage of $${(minimum / 100).toFixed(2)}/hr [${rule.ruleId}]`,
+        );
+      }
+    }
+  }
+
   calculate(timecard: Timecard, policy: PolicyConfig): PayStatement {
     const classification = this.overtimeClassifier.classify(timecard, policy);
+    this.assertMinimumWage(classification.slices, timecard, policy);
     const holidayResolution = this.holidayCreditResolver.resolve(
       classification.slices,
       timecard,

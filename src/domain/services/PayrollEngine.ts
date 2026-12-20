@@ -34,6 +34,8 @@ interface WorkweekRegularRateInfo {
   readonly usesBlendedRegularRate: boolean;
   readonly totalWorkedMinutes: number;
   readonly includedUnworkedHolidayMinutes: number;
+  /** Non-creditable (< 1.5x) worked-holiday premium included in the regular-rate numerator. */
+  readonly includedHolidayPremiumMinor: Decimal;
 }
 
 export class PayrollEngine {
@@ -51,7 +53,13 @@ export class PayrollEngine {
     }[],
     defaultRateMinor: number,
     includeUnworkedHolidayInRegularRate: boolean,
+    workedHolidayMultiplier: string,
   ): Map<string, WorkweekRegularRateInfo> {
+    // FLSA §7(e)(6)/(7): only premiums of at least 1.5x may be excluded from the regular rate.
+    // A smaller worked-holiday premium is ordinary remuneration and must be included.
+    const holidayPremiumMult = new Decimal(workedHolidayMultiplier).minus(1);
+    const holidayPremiumIncluded = holidayPremiumMult.gt(0) && holidayPremiumMult.lt('0.5');
+
     const groups = new Map<
       string,
       {
@@ -60,6 +68,7 @@ export class PayrollEngine {
         unworkedHolidayMinutes: number;
         unworkedHolidayMinor: Decimal;
         distinctRates: Set<number>;
+        holidayPremiumMinor: Decimal;
       }
     >();
 
@@ -72,6 +81,7 @@ export class PayrollEngine {
           unworkedHolidayMinutes: 0,
           unworkedHolidayMinor: new Decimal(0),
           distinctRates: new Set<number>(),
+          holidayPremiumMinor: new Decimal(0),
         };
         groups.set(slice.workweekKey, g);
       }
@@ -88,6 +98,11 @@ export class PayrollEngine {
           new Decimal(rateMinor).mul(slice.minutes).div(60),
         );
         g.distinctRates.add(rateMinor);
+        if (slice.category === 'HOLIDAY_WORKED' && holidayPremiumIncluded) {
+          g.holidayPremiumMinor = g.holidayPremiumMinor.add(
+            new Decimal(rateMinor).mul(slice.minutes).mul(holidayPremiumMult).div(60),
+          );
+        }
       }
     }
 
@@ -96,18 +111,22 @@ export class PayrollEngine {
       const hasMultiRate = g.distinctRates.size > 1;
       const includesUnworkedHol =
         includeUnworkedHolidayInRegularRate && g.unworkedHolidayMinutes > 0;
-      const usesBlendedRegularRate = (hasMultiRate || includesUnworkedHol) && g.workedMinutes > 0;
+      const includesHolPremium = g.holidayPremiumMinor.gt(0);
+      const usesBlendedRegularRate =
+        (hasMultiRate || includesUnworkedHol || includesHolPremium) && g.workedMinutes > 0;
 
       if (usesBlendedRegularRate) {
-        const numerator = includesUnworkedHol
+        let numerator = includesUnworkedHol
           ? g.workedStraightTimeMinor.add(g.unworkedHolidayMinor)
           : g.workedStraightTimeMinor;
+        numerator = numerator.add(g.holidayPremiumMinor);
         const workedHours = new Decimal(g.workedMinutes).div(60);
         result.set(weekKey, {
           regularRateMinorDecimal: numerator.div(workedHours),
           usesBlendedRegularRate: true,
           totalWorkedMinutes: g.workedMinutes,
           includedUnworkedHolidayMinutes: includesUnworkedHol ? g.unworkedHolidayMinutes : 0,
+          includedHolidayPremiumMinor: g.holidayPremiumMinor,
         });
       } else {
         const singleRate =
@@ -117,6 +136,7 @@ export class PayrollEngine {
           usesBlendedRegularRate: false,
           totalWorkedMinutes: g.workedMinutes,
           includedUnworkedHolidayMinutes: 0,
+          includedHolidayPremiumMinor: new Decimal(0),
         });
       }
     }
@@ -136,6 +156,7 @@ export class PayrollEngine {
       holidayResolution.slices,
       timecard.hourlyRate.minorUnits,
       policy.holiday.unworkedHolidayIncludedInRegularRate,
+      policy.holiday.workedHolidayMultiplier,
     );
 
     const lines: PayLine[] = [];
@@ -154,9 +175,10 @@ export class PayrollEngine {
           ruleId: 'WEIGHTED_AVERAGE_REGULAR_RATE',
           category: 'POLICY_DECISION',
           workweekKey,
-          explanation: `Computed FLSA weighted-average regular rate of $${rrDollars}/hr for workweek ${workweekKey} (${rr.totalWorkedMinutes / 60}h worked${rr.includedUnworkedHolidayMinutes > 0 ? `, including ${rr.includedUnworkedHolidayMinutes / 60}h unworked holiday pay` : ''}).`,
+          explanation: `Computed FLSA weighted-average regular rate of $${rrDollars}/hr for workweek ${workweekKey} (${rr.totalWorkedMinutes / 60}h worked${rr.includedUnworkedHolidayMinutes > 0 ? `, including ${rr.includedUnworkedHolidayMinutes / 60}h unworked holiday pay` : ''}${rr.includedHolidayPremiumMinor.gt(0) ? `, including $${rr.includedHolidayPremiumMinor.div(100).toFixed(4)} non-creditable worked-holiday premium` : ''}).`,
           metadata: {
             regularRateMinorExact: rr.regularRateMinorDecimal.toString(),
+            includedHolidayPremiumMinorExact: rr.includedHolidayPremiumMinor.toString(),
             totalWorkedMinutes: rr.totalWorkedMinutes,
             includedUnworkedHolidayMinutes: rr.includedUnworkedHolidayMinutes,
           },
@@ -172,6 +194,8 @@ export class PayrollEngine {
 
     // 1. Emit PayLines & PayLedgerEntries for classified slices
     for (const slice of holidayResolution.slices) {
+      // Prior-period carry-in hours shape classification but were paid in their own period.
+      if (timecard.carryInIntervalIds.has(slice.sourceIntervalId)) continue;
       lineCounter += 1;
       const lineId = `line-${lineCounter}`;
       const sliceRateMinor = slice.hourlyRateMinor ?? timecard.hourlyRate.minorUnits;
@@ -181,10 +205,18 @@ export class PayrollEngine {
       let amount: Money;
       let exactMinorDecimal: string;
 
-      if (weekRegularRate?.usesBlendedRegularRate && OT_CATEGORIES.has(slice.category)) {
-        // FLSA 29 CFR §778.115: straight-time at shift job rate + OT premium at weighted-average regular rate
-        const baseExact = new Decimal(sliceRateMinor).mul(slice.minutes).div(60);
-        const premiumMult = new Decimal(slice.multiplier).minus(1);
+      const usesBlendedOtPricing =
+        weekRegularRate?.usesBlendedRegularRate === true &&
+        (OT_CATEGORIES.has(slice.category) || slice.stackedOvertimeMultiplier !== undefined);
+
+      if (usesBlendedOtPricing && weekRegularRate) {
+        // FLSA 29 CFR §778.115: straight-time at shift job rate + OT premium at weighted-average regular rate.
+        // For a stacked holiday+OT slice, the holiday premium is priced at the job rate and only the
+        // overtime premium at the weighted regular rate.
+        const otMult = new Decimal(slice.stackedOvertimeMultiplier ?? slice.multiplier);
+        const jobRateMult = new Decimal(slice.multiplier).minus(otMult).add(1);
+        const baseExact = new Decimal(sliceRateMinor).mul(slice.minutes).mul(jobRateMult).div(60);
+        const premiumMult = otMult.minus(1);
         const premiumExact = weekRegularRate.regularRateMinorDecimal
           .mul(slice.minutes)
           .mul(premiumMult)
@@ -259,7 +291,7 @@ export class PayrollEngine {
         amountMinor: amount.minorUnits,
         creditAppliedMinor: 0,
         explanation:
-          weekRegularRate?.usesBlendedRegularRate && OT_CATEGORIES.has(slice.category)
+          usesBlendedOtPricing && weekRegularRate
             ? `${slice.category}: ${hoursStr}h (${slice.minutes}m) on ${slice.localDate} at job rate $${sliceBaseRate.toDecimalString()}/hr + weighted regular rate $${weekRegularRate.regularRateMinorDecimal.div(100).toFixed(4)}/hr premium (x${slice.multiplier}) = $${amount.toDecimalString()} [${slice.ruleId}]`
             : `${slice.category}: ${hoursStr}h (${slice.minutes}m) on ${slice.localDate} at $${sliceBaseRate.toDecimalString()}/hr x ${slice.multiplier} = $${amount.toDecimalString()} [${slice.ruleId}]`,
         metadata: {

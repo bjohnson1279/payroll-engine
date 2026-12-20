@@ -1,3 +1,4 @@
+import { DateTime } from 'luxon';
 import {
   createPolicyRuleSet,
   DomainValidationError,
@@ -68,6 +69,12 @@ export interface CalculatePayrunInput {
   readonly workweek?: Partial<WorkweekConfig>;
   readonly holiday?: Partial<HolidayPolicyConfig>;
   readonly entries: readonly PayrunTimeEntryInput[];
+  /**
+   * Entries from the previous pay period that fall in a workweek shared with this one
+   * (starting within 7 days before payPeriod.startDate). They count toward weekly/daily
+   * thresholds, consecutive-day streaks and the regular rate, but are not paid again.
+   */
+  readonly priorPeriodEntries?: readonly PayrunTimeEntryInput[];
 }
 
 export interface SerializablePayLine {
@@ -250,7 +257,39 @@ export class CalculatePayrunUseCase {
       }
     }
 
-    const intervals = input.entries.map((entry) => {
+    const startDate = input.payPeriod.startDate;
+    const endDate = input.payPeriod.endDate;
+    const carryInEarliest = DateTime.fromISO(startDate).minus({ days: 7 }).toISODate()!;
+    const localStartDate = (entry: PayrunTimeEntryInput): string => {
+      const zone = entry.timezone ?? input.timezone;
+      const dt = DateTime.fromISO(entry.startUtc, { setZone: true }).setZone(zone);
+      if (!dt.isValid) {
+        throw new DomainValidationError(
+          `Entry "${entry.id}" has an invalid startUtc or timezone (${entry.startUtc}, ${zone})`,
+        );
+      }
+      return dt.toISODate()!;
+    };
+
+    for (const entry of input.entries) {
+      const d = localStartDate(entry);
+      if (d < startDate || d > endDate) {
+        throw new DomainValidationError(
+          `Entry "${entry.id}" starts on ${d}, outside payPeriod ${startDate}..${endDate}. ` +
+            'Hours from an earlier part of a shared workweek belong in priorPeriodEntries.',
+        );
+      }
+    }
+    for (const entry of input.priorPeriodEntries ?? []) {
+      const d = localStartDate(entry);
+      if (d >= startDate || d < carryInEarliest) {
+        throw new DomainValidationError(
+          `priorPeriodEntries "${entry.id}" starts on ${d}; carry-in entries must start between ${carryInEarliest} and the day before ${startDate}.`,
+        );
+      }
+    }
+
+    const toInterval = (entry: PayrunTimeEntryInput): WorkInterval => {
       let hourlyRateMinor: number | undefined;
       if (entry.rateMinor !== undefined) {
         hourlyRateMinor = entry.rateMinor;
@@ -272,7 +311,10 @@ export class CalculatePayrunUseCase {
         kind: entry.kind,
         hourlyRateMinor,
       });
-    });
+    };
+
+    const intervals = input.entries.map(toInterval);
+    const carryInIntervals = (input.priorPeriodEntries ?? []).map(toInterval);
 
     const timecardId =
       input.timecardId ?? `tc-${input.employeeId}-${input.payPeriod.startDate}`;
@@ -281,7 +323,8 @@ export class CalculatePayrunUseCase {
       id: timecardId,
       employeeId: input.employeeId,
       hourlyRate,
-      intervals,
+      intervals: [...intervals, ...carryInIntervals],
+      carryInIntervalIds: carryInIntervals.map((i) => i.id),
     });
 
     return this.engine.calculate(timecard, policy);

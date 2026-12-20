@@ -18,6 +18,17 @@ export interface ClassifiedSlice {
   readonly ruleId: string;
   readonly isHolidayDate: boolean;
   readonly hourlyRateMinor?: number;
+  /**
+   * Set on HOLIDAY_WORKED slices that are also overtime hours under STACK mode: the
+   * overtime multiplier whose premium is stacked on top of the holiday premium
+   * (`multiplier` = holiday + overtime - 1).
+   */
+  readonly stackedOvertimeMultiplier?: string;
+  /**
+   * Set on HOLIDAY_WORKED slices that are also overtime hours under OFFSET_WEEKLY_OT mode:
+   * the overtime multiplier already satisfied by the (creditable, >= 1.5x) holiday premium.
+   */
+  readonly absorbedOvertimeMultiplier?: string;
 }
 
 export interface ClassificationResult {

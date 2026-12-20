@@ -40,6 +40,8 @@ export const TimeEntrySchema = z.object({
   endUtc: z.string().min(1),
   timezone: z.string().min(1).optional(),
   kind: WorkIntervalKindSchema,
+  rateCode: z.string().min(1).optional(),
+  rateMinor: z.number().int().nonnegative().optional(),
 });
 
 export const OvertimeTierSchema = z.object({

@@ -467,4 +467,48 @@ describe('Payroll Engine HTTP API (/api/v1)', () => {
     expect(body.ledger.totalCreditsAppliedMinor).toBe(-8000);
     expect(body.totalsByCategory['HOLIDAY_CREDIT_OFFSET'].amountMinor).toBe(-8000);
   });
+
+  it('POST /api/v1/payruns/calculate computes multi-rate FLSA weighted-average regular rate via rateCode and rejects unknown rateCode with 422', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/payruns/calculate',
+      payload: {
+        employeeId: 'emp-mr-http',
+        payPeriod: { startDate: '2026-07-06', endDate: '2026-07-12' },
+        timezone: 'America/New_York',
+        rates: [
+          { code: 'WAREHOUSE', rateMinor: 2000, isPrimary: true },
+          { code: 'LEAD', rateMinor: 3000 },
+        ],
+        jurisdictionCode: 'US-FLSA',
+        entries: [
+          { id: 'mon', startUtc: '2026-07-06T12:00:00Z', endUtc: '2026-07-06T22:00:00Z', kind: 'WORKED', rateCode: 'WAREHOUSE' },
+          { id: 'tue', startUtc: '2026-07-07T12:00:00Z', endUtc: '2026-07-07T22:00:00Z', kind: 'WORKED', rateCode: 'WAREHOUSE' },
+          { id: 'wed', startUtc: '2026-07-08T12:00:00Z', endUtc: '2026-07-08T22:00:00Z', kind: 'WORKED', rateCode: 'WAREHOUSE' },
+          { id: 'thu', startUtc: '2026-07-09T12:00:00Z', endUtc: '2026-07-09T22:00:00Z', kind: 'WORKED', rateCode: 'LEAD' },
+          { id: 'fri', startUtc: '2026-07-10T12:00:00Z', endUtc: '2026-07-10T22:00:00Z', kind: 'WORKED', rateCode: 'LEAD' },
+        ],
+      },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().grossPay.minorUnits).toBe(132000);
+
+    const badRateRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/payruns/calculate',
+      payload: {
+        employeeId: 'emp-mr-bad',
+        payPeriod: { startDate: '2026-07-06', endDate: '2026-07-12' },
+        timezone: 'America/New_York',
+        rates: [{ code: 'WAREHOUSE', rateMinor: 2000, isPrimary: true }],
+        jurisdictionCode: 'US-FLSA',
+        entries: [
+          { id: 'mon', startUtc: '2026-07-06T12:00:00Z', endUtc: '2026-07-06T20:00:00Z', kind: 'WORKED', rateCode: 'UNKNOWN_CODE' },
+        ],
+      },
+    });
+    expect(badRateRes.statusCode).toBe(422);
+    expect(badRateRes.json().detail).toContain('Unknown rateCode');
+  });
 });

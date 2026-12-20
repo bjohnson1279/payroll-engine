@@ -7,6 +7,8 @@ export interface WorkIntervalProps {
   readonly endUtc: string;
   readonly timezone: string;
   readonly kind: WorkIntervalKind;
+  /** Optional shift-specific hourly rate in minor units (overrides Timecard.hourlyRate for multi-rate payruns). */
+  readonly hourlyRateMinor?: number;
 }
 
 export interface LocalDaySegment {
@@ -17,6 +19,7 @@ export interface LocalDaySegment {
   readonly localDate: string;
   readonly timezone: string;
   readonly kind: WorkIntervalKind;
+  readonly hourlyRateMinor?: number;
 }
 
 const VALID_KINDS = new Set<WorkIntervalKind>(['WORKED', 'UNWORKED_HOLIDAY', 'PTO']);
@@ -27,6 +30,7 @@ export class WorkInterval {
   public readonly endUtc: string;
   public readonly timezone: string;
   public readonly kind: WorkIntervalKind;
+  public readonly hourlyRateMinor?: number;
   private readonly _startMillis: number;
   private readonly _endMillis: number;
 
@@ -36,6 +40,7 @@ export class WorkInterval {
     this.endUtc = props.endUtc;
     this.timezone = props.timezone;
     this.kind = props.kind;
+    this.hourlyRateMinor = props.hourlyRateMinor;
     this._startMillis = startMillis;
     this._endMillis = endMillis;
   }
@@ -49,6 +54,14 @@ export class WorkInterval {
     }
     if (!VALID_KINDS.has(props.kind)) {
       throw new DomainValidationError(`Invalid WorkInterval kind: "${String(props.kind)}"`);
+    }
+    if (
+      props.hourlyRateMinor !== undefined &&
+      (!Number.isSafeInteger(props.hourlyRateMinor) || props.hourlyRateMinor < 0)
+    ) {
+      throw new DomainValidationError(
+        `WorkInterval hourlyRateMinor must be a non-negative safe integer, received: ${props.hourlyRateMinor}`,
+      );
     }
 
     const start = DateTime.fromISO(props.startUtc, { zone: 'utc' });
@@ -131,6 +144,7 @@ export class WorkInterval {
         localDate,
         timezone: tz,
         kind: this.kind,
+        hourlyRateMinor: this.hourlyRateMinor,
       });
 
       cursor = segEnd;

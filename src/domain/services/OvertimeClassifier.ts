@@ -17,6 +17,7 @@ export interface ClassifiedSlice {
   readonly multiplier: string;
   readonly ruleId: string;
   readonly isHolidayDate: boolean;
+  readonly hourlyRateMinor?: number;
 }
 
 export interface ClassificationResult {
@@ -175,6 +176,7 @@ export class OvertimeClassifier {
           multiplier: '1.0',
           ruleId: 'HOLIDAY_UNWORKED_PAY',
           isHolidayDate: true,
+          hourlyRateMinor: seg.hourlyRateMinor,
         });
         continue;
       }
@@ -191,6 +193,7 @@ export class OvertimeClassifier {
           multiplier: '1.0',
           ruleId: 'PTO_UNWORKED_PAY',
           isHolidayDate: seg.isHolidayDate,
+          hourlyRateMinor: seg.hourlyRateMinor,
         });
         continue;
       }
@@ -486,6 +489,7 @@ export class OvertimeClassifier {
           multiplier: '1.0',
           ruleId: 'REGULAR_STRAIGHT_TIME',
           isHolidayDate: seg.isHolidayDate,
+          hourlyRateMinor: seg.hourlyRateMinor,
         },
       ];
     }
@@ -548,6 +552,7 @@ export class OvertimeClassifier {
         multiplier: band.multiplier,
         ruleId: band.ruleId,
         isHolidayDate: seg.isHolidayDate,
+        hourlyRateMinor: seg.hourlyRateMinor,
       });
     }
 

@@ -48,6 +48,8 @@ export interface PayrunTimeEntryInput {
   readonly endUtc: string;
   readonly timezone?: string;
   readonly kind: WorkIntervalKind;
+  readonly rateCode?: string;
+  readonly rateMinor?: number;
 }
 
 export interface CalculatePayrunInput {
@@ -237,15 +239,38 @@ export class CalculatePayrunUseCase {
       overrides: input.policyOverrides,
     });
 
-    const intervals = input.entries.map((entry) =>
-      WorkInterval.create({
+    const rateByCode = new Map<string, number>();
+    if (input.rates) {
+      for (const r of input.rates) {
+        if (r.code) {
+          rateByCode.set(r.code, r.rateMinor);
+        }
+      }
+    }
+
+    const intervals = input.entries.map((entry) => {
+      let hourlyRateMinor: number | undefined;
+      if (entry.rateMinor !== undefined) {
+        hourlyRateMinor = entry.rateMinor;
+      } else if (entry.rateCode !== undefined) {
+        const lookedUp = rateByCode.get(entry.rateCode);
+        if (lookedUp === undefined) {
+          throw new DomainValidationError(
+            `Unknown rateCode "${entry.rateCode}" on entry "${entry.id}"`,
+          );
+        }
+        hourlyRateMinor = lookedUp;
+      }
+
+      return WorkInterval.create({
         id: entry.id,
         startUtc: entry.startUtc,
         endUtc: entry.endUtc,
         timezone: entry.timezone ?? input.timezone,
         kind: entry.kind,
-      }),
-    );
+        hourlyRateMinor,
+      });
+    });
 
     const timecardId =
       input.timecardId ?? `tc-${input.employeeId}-${input.payPeriod.startDate}`;

@@ -70,6 +70,9 @@ export function registerV1Routes(
                 tiers: [...rule.consecutiveDayRule.tiers],
               }
             : undefined,
+          minimumWage: rule.minimumWage
+            ? { ...rule.minimumWage, schedule: [...rule.minimumWage.schedule] }
+            : undefined,
         })),
       };
     },

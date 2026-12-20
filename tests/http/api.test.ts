@@ -553,7 +553,7 @@ describe('Payroll Engine HTTP API (/api/v1)', () => {
       employeeId: 'emp-pdiff',
       payPeriod: { startDate: '2026-07-06', endDate: '2026-07-12' },
       timezone: 'America/Los_Angeles',
-      baseRateMinor: 1600,
+      baseRateMinor: 1700,
       jurisdictionCode: 'US-CA',
       entries: [
         {
@@ -586,5 +586,46 @@ describe('Payroll Engine HTTP API (/api/v1)', () => {
     expect(diffBody.policyDecisionDiff).toHaveLength(1);
     expect(diffBody.policyDecisionDiff[0].change).toBe('ADDED');
     expect(diffBody.policyDecisionDiff[0].ruleId).toBe('NV_WAGE_THRESHOLD_1_5X_MIN_WAGE');
+  });
+
+  it('GET /rules lists minimum wage and consecutive-hours rules', async () => {
+    const res = await app.inject({ method: 'GET', url: '/api/v1/rules' });
+    expect(res.statusCode).toBe(200);
+    const co = res.json().rules.find((r: { id: string }) => r.id === 'US-CO');
+    expect(co.minimumWage.ruleId).toBe('CO_STATE_MINIMUM_WAGE');
+    expect(co.consecutiveHoursRule.afterMinutes).toBe(720);
+  });
+
+  it('POST /payruns/calculate returns 422 below minimum wage and accepts a local override', async () => {
+    const payload = {
+      employeeId: 'emp-mw',
+      payPeriod: { startDate: '2026-07-06', endDate: '2026-07-12' },
+      timezone: 'America/Los_Angeles',
+      baseRateMinor: 1500,
+      jurisdictionCode: 'US-CA',
+      entries: [
+        { id: 'mon', startUtc: '2026-07-06T15:00:00Z', endUtc: '2026-07-06T23:00:00Z', kind: 'WORKED' },
+      ],
+    };
+    const low = await app.inject({ method: 'POST', url: '/api/v1/payruns/calculate', payload });
+    expect(low.statusCode).toBe(422);
+    expect(low.json().detail).toContain('minimum wage');
+
+    const overridden = await app.inject({
+      method: 'POST',
+      url: '/api/v1/payruns/calculate',
+      payload: {
+        ...payload,
+        policyOverrides: {
+          overrideId: 'LOCAL',
+          minimumWage: {
+            ruleId: 'LOCAL_MIN',
+            schedule: [{ effectiveDate: '2026-01-01', hourlyMinor: 1500 }],
+          },
+        },
+      },
+    });
+    expect(overridden.statusCode).toBe(200);
+    expect(overridden.json().grossPay.minorUnits).toBe(12000);
   });
 });

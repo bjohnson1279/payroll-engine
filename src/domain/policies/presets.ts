@@ -17,6 +17,10 @@ export const US_FLSA_JURISDICTION: JurisdictionPolicy = {
   weeklyOvertimeThresholdMinutes: 2400, // 40h
   weeklyOvertimeMultiplier: '1.5',
   weeklyOvertimeRuleId: 'FLSA_WEEKLY_OT_40H',
+  minimumWage: {
+    ruleId: 'FLSA_MINIMUM_WAGE',
+    schedule: [{ effectiveDate: '2009-07-24', hourlyMinor: 725 }],
+  },
 };
 
 export const US_CA_JURISDICTION: JurisdictionPolicy = {
@@ -40,6 +44,10 @@ export const US_CA_JURISDICTION: JurisdictionPolicy = {
   weeklyOvertimeThresholdMinutes: 2400, // 40h straight-time
   weeklyOvertimeMultiplier: '1.5',
   weeklyOvertimeRuleId: 'CA_WEEKLY_OT_40H',
+  minimumWage: {
+    ruleId: 'CA_STATE_MINIMUM_WAGE',
+    schedule: [{ effectiveDate: '2025-01-01', hourlyMinor: 1650 }, { effectiveDate: '2026-01-01', hourlyMinor: 1690 }],
+  },
   consecutiveDayRule: {
     consecutiveDayNumber: 7,
     ruleId: 'CA_7TH_CONSECUTIVE_DAY',
@@ -84,6 +92,10 @@ export const US_NV_JURISDICTION: JurisdictionPolicy = {
   weeklyOvertimeThresholdMinutes: 2400, // 40h
   weeklyOvertimeMultiplier: '1.5',
   weeklyOvertimeRuleId: 'NV_WEEKLY_OT_40H',
+  minimumWage: {
+    ruleId: 'NV_STATE_MINIMUM_WAGE',
+    schedule: [{ effectiveDate: '2024-07-01', hourlyMinor: 1200 }],
+  },
 };
 
 export const US_AK_JURISDICTION: JurisdictionPolicy = {
@@ -101,6 +113,10 @@ export const US_AK_JURISDICTION: JurisdictionPolicy = {
   weeklyOvertimeThresholdMinutes: 2400, // 40h
   weeklyOvertimeMultiplier: '1.5',
   weeklyOvertimeRuleId: 'AK_WEEKLY_OT_40H',
+  minimumWage: {
+    ruleId: 'AK_STATE_MINIMUM_WAGE',
+    schedule: [{ effectiveDate: '2025-07-01', hourlyMinor: 1300 }, { effectiveDate: '2026-07-01', hourlyMinor: 1400 }, { effectiveDate: '2027-07-01', hourlyMinor: 1500 }],
+  },
 };
 
 export const US_CO_JURISDICTION: JurisdictionPolicy = {
@@ -118,6 +134,19 @@ export const US_CO_JURISDICTION: JurisdictionPolicy = {
   weeklyOvertimeThresholdMinutes: 2400, // 40h
   weeklyOvertimeMultiplier: '1.5',
   weeklyOvertimeRuleId: 'CO_WEEKLY_OT_40H',
+  consecutiveHoursRule: {
+    // COMPS Order Rule 4.1.1: OT over 12 consecutive hours regardless of workday boundaries,
+    // excluding duty-free meal periods (illustratively bridged up to 60 minutes).
+    afterMinutes: 720,
+    multiplier: '1.5',
+    category: 'OVERTIME_DAILY',
+    ruleId: 'CO_CONSECUTIVE_12H_OT',
+    breakToleranceMinutes: 60,
+  },
+  minimumWage: {
+    ruleId: 'CO_STATE_MINIMUM_WAGE',
+    schedule: [{ effectiveDate: '2025-01-01', hourlyMinor: 1481 }, { effectiveDate: '2026-01-01', hourlyMinor: 1516 }],
+  },
 };
 
 export const PR_JURISDICTION: JurisdictionPolicy = {
@@ -135,6 +164,10 @@ export const PR_JURISDICTION: JurisdictionPolicy = {
   weeklyOvertimeThresholdMinutes: 2400, // 40h
   weeklyOvertimeMultiplier: '1.5',
   weeklyOvertimeRuleId: 'PR_WEEKLY_OT_40H',
+  minimumWage: {
+    ruleId: 'PR_MINIMUM_WAGE',
+    schedule: [{ effectiveDate: '2024-07-01', hourlyMinor: 1050 }],
+  },
   consecutiveDayRule: {
     consecutiveDayNumber: 7,
     ruleId: 'PR_REST_DAY_7TH_CONSECUTIVE',
@@ -211,6 +244,14 @@ export function applyJurisdictionOverrides(
       overrides.consecutiveDayRule === null
         ? undefined
         : (overrides.consecutiveDayRule ?? base.consecutiveDayRule),
+    consecutiveHoursRule:
+      overrides.consecutiveHoursRule === null
+        ? undefined
+        : (overrides.consecutiveHoursRule ?? base.consecutiveHoursRule),
+    minimumWage:
+      overrides.minimumWage === null
+        ? undefined
+        : (overrides.minimumWage ?? base.minimumWage),
     alternativeWorkweek:
       overrides.alternativeWorkweek === null
         ? undefined

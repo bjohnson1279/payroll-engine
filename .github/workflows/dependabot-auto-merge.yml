@@ -1,11 +1,11 @@
 name: Dependabot Auto-Merge & Auto-Update
 
 on:
-  pull_request_target:
+  workflow_run:
+    workflows:
+      - CI
     types:
-      - opened
-      - reopened
-      - synchronize
+      - completed
   push:
     branches:
       - main
@@ -16,16 +16,35 @@ permissions:
 
 jobs:
   auto-merge:
-    name: Enable Auto-Merge for Dependabot PRs
-    if: github.event_name == 'pull_request_target' && github.actor == 'dependabot[bot]'
+    name: Auto-Merge Dependabot PR After CI Passes
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
-      - name: Enable auto-merge once required CI checks pass
+      - name: Merge or enable auto-merge for passing Dependabot PR
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
+          REPO: ${{ github.repository }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
-          gh pr merge --auto --squash "$PR_URL"
+          PR_NUM=$(gh pr list \
+            --repo "$REPO" \
+            --head "$HEAD_BRANCH" \
+            --author "app/dependabot" \
+            --state open \
+            --json number \
+            --jq '.[0].number // empty')
+
+          if [ -z "$PR_NUM" ]; then
+            echo "No open Dependabot PR found for branch '$HEAD_BRANCH'; skipping."
+            exit 0
+          fi
+
+          echo "CI passed for Dependabot PR #$PR_NUM; merging (or enabling auto-merge)..."
+          gh pr merge "$PR_NUM" --repo "$REPO" --squash --auto || \
+            gh pr merge "$PR_NUM" --repo "$REPO" --squash
 
   auto-update:
     name: Auto-Update Open Dependabot PRs on Push to Main

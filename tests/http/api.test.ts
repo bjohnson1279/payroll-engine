@@ -673,8 +673,18 @@ describe('Payroll Engine HTTP API (/api/v1)', () => {
       expect(body.totalsByCategory['NONDISCRETIONARY_BONUS'].amountMinor).toBe(26000);
       expect(body.totalsByCategory['BONUS_OVERTIME_TRUE_UP']).toEqual({ minutes: 900, amountMinor: 481 + 867 });
       expect(body.grossPay.minorUnits).toBe(110000 + 26000 + 481 + 867);
+      // Earnings include the current week's true-up, which is overtime pay.
       expect(body.workweekHours).toEqual([
-        { workweekKey: '2026-07-06', workedMinutes: 3000, overtime: [{ multiplier: '1.5', minutes: 600 }] },
+        {
+          workweekKey: '2026-07-06',
+          workedMinutes: 3000,
+          overtime: [{ multiplier: '1.5', minutes: 600 }],
+          totalEarningsMinor: 110000 + 867,
+        },
+      ]);
+      // The prior week that was trued up comes back for the caller to store.
+      expect(body.revisedPriorWorkweeks).toEqual([
+        { workweekKey: '2026-06-22', workedMinutes: 2700, overtime: [{ multiplier: '1.5', minutes: 300 }] },
       ]);
     });
 
@@ -713,6 +723,54 @@ describe('Payroll Engine HTTP API (/api/v1)', () => {
         },
       });
       expect(res.statusCode).toBe(422);
+    });
+
+    it('computes a percentage-of-total-earnings bonus with no true-up', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/payruns/calculate',
+        payload: {
+          ...basePayload,
+          entries,
+          bonuses: [
+            {
+              id: 'q3-pct',
+              bonusType: 'PERCENT_OF_TOTAL_EARNINGS',
+              percentOfEarnings: '10',
+              paidOn: '2026-07-10',
+              earnedWorkweekKeys: ['2026-07-06'],
+            },
+          ],
+        },
+      });
+      expect(res.statusCode).toBe(200);
+      const body = res.json();
+      expect(body.totalsByCategory['NONDISCRETIONARY_BONUS'].amountMinor).toBe(11000);
+      expect(body.totalsByCategory['BONUS_OVERTIME_TRUE_UP']).toBeUndefined();
+      expect(body.workweekHours[0].totalEarningsMinor).toBe(110000);
+    });
+
+    it('returns 422 for a percentage bonus that also gives an amount', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/payruns/calculate',
+        payload: {
+          ...basePayload,
+          entries,
+          bonuses: [
+            {
+              id: 'q3-pct',
+              amountMinor: 100,
+              bonusType: 'PERCENT_OF_TOTAL_EARNINGS',
+              percentOfEarnings: '10',
+              paidOn: '2026-07-10',
+              earnedWorkweekKeys: ['2026-07-06'],
+            },
+          ],
+        },
+      });
+      expect(res.statusCode).toBe(422);
+      expect(res.json().detail).toContain('percentOfEarnings');
     });
   });
 });

@@ -22,8 +22,11 @@ export type PayCategory =
  * FLAT_SUM: a fixed amount not tied to output or earnings (attendance, safety, retention).
  * PRODUCTION: varies with output, sales or earnings. The distinction only matters where a
  * jurisdiction prices flat-sum bonuses differently (California, Alvarado v. Dart Container).
+ * PERCENT_OF_TOTAL_EARNINGS: a percentage of all earnings in the weeks it covers, overtime
+ * pay included (29 CFR §778.210). The engine computes the amount, and no overtime true-up is
+ * owed on it, because the percentage of the overtime pay already is that overtime.
  */
-export type BonusType = 'FLAT_SUM' | 'PRODUCTION';
+export type BonusType = 'FLAT_SUM' | 'PRODUCTION' | 'PERCENT_OF_TOTAL_EARNINGS';
 
 /** 29 CFR §778.209(b): when a bonus cannot be traced to specific weeks, spread it equally. */
 export type BonusAllocationMethod = 'EQUAL_PER_WEEK' | 'EQUAL_PER_HOUR';

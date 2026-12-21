@@ -61,6 +61,12 @@ export interface PayStatement {
    * overtime on a bonus earned across these weeks.
    */
   readonly workweekHours: readonly WorkweekHours[];
+  /**
+   * Prior workweeks (from the timecard's priorWorkweeks) that this pay run changed, with
+   * their totalEarningsMinor and unusedHolidayCreditMinor updated. Store these in place of the
+   * old records so a later bonus starts from the right figures.
+   */
+  readonly revisedPriorWorkweeks: readonly WorkweekHours[];
   readonly auditTrail: readonly AuditEntry[];
 }
 

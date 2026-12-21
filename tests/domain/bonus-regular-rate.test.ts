@@ -106,8 +106,14 @@ describe('Nondiscretionary bonus in the regular rate (FLSA 29 CFR §778.209-.210
   it('reports worked and overtime minutes per workweek for later true-ups', () => {
     const stmt = run(US_FLSA_JURISDICTION, week3(10), []);
     expect(stmt.workweekHours).toEqual([
-      { workweekKey: '2026-07-06', workedMinutes: 3000, overtime: [{ multiplier: '1.5', minutes: 600 }] },
+      {
+        workweekKey: '2026-07-06',
+        workedMinutes: 3000,
+        overtime: [{ multiplier: '1.5', minutes: 600 }],
+        totalEarningsMinor: 110000,
+      },
     ]);
+    expect(stmt.revisedPriorWorkweeks).toEqual([]);
   });
 
   describe('true-up across prior workweeks', () => {

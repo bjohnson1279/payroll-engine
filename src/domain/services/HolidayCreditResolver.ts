@@ -19,6 +19,33 @@ export interface HolidayResolutionResult {
   readonly slices: readonly ClassifiedSlice[];
   readonly creditAdjustments: readonly HolidayCreditAdjustment[];
   readonly auditEntries: readonly Omit<AuditEntry, 'sequence'>[];
+  /**
+   * Set when worked-holiday premium is creditable against overtime (OFFSET_WEEKLY_OT mode
+   * with a premium of at least 1.5x): the overtime categories it may offset.
+   */
+  readonly creditableCategories?: ReadonlySet<string>;
+  /**
+   * Creditable worked-holiday premium left over in each workweek after offsetting that
+   * week's overtime premium (minor units). Only weeks with some left over are listed.
+   */
+  readonly unusedCreditMinorByWeek: ReadonlyMap<string, number>;
+}
+
+/** Overtime categories a creditable worked-holiday premium may offset under this policy. */
+export function creditableOvertimeCategories(policy: PolicyConfig): ReadonlySet<string> | undefined {
+  const { holiday } = policy;
+  if (holiday.creditMode !== 'OFFSET_WEEKLY_OT') return undefined;
+  if (new Decimal(holiday.workedHolidayMultiplier).lt('1.5')) return undefined;
+  const categories = new Set<string>(['OVERTIME_WEEKLY']);
+  if (holiday.creditAgainstDailyOvertime) {
+    categories.add('OVERTIME_DAILY');
+    categories.add('DOUBLE_TIME_DAILY');
+  }
+  if (holiday.creditAgainstSeventhDayOvertime) {
+    categories.add('OVERTIME_7TH_DAY');
+    categories.add('DOUBLE_TIME_7TH_DAY');
+  }
+  return categories;
 }
 
 export class HolidayCreditResolver {
@@ -83,6 +110,7 @@ export class HolidayCreditResolver {
       roundingMode === 'HALF_EVEN' ? Decimal.ROUND_HALF_EVEN : Decimal.ROUND_HALF_UP;
     const auditEntries: Omit<AuditEntry, 'sequence'>[] = [];
     const creditAdjustments: HolidayCreditAdjustment[] = [];
+    const unusedCreditMinorByWeek = new Map<string, number>();
 
     // Determine which OT categories are eligible for credit offset under OFFSET_WEEKLY_OT
     const creditableCategories = new Set<string>(['OVERTIME_WEEKLY']);
@@ -195,17 +223,40 @@ export class HolidayCreditResolver {
       }
 
       // OFFSET_WEEKLY_OT mode (FLSA §7(e)(6) / §7(h) style credit)
-      if (holiday.creditMode === 'OFFSET_WEEKLY_OT' && eligibleOtSlices.length > 0) {
-        if (workedHolidayMultDec.lt('1.5')) {
+      if (holiday.creditMode !== 'OFFSET_WEEKLY_OT') continue;
+      if (!holidayPremiumCreditable) {
+        if (eligibleOtSlices.length > 0) {
           auditEntries.push({
             ruleId: 'FLSA_7E6_7H_INELIGIBLE_PREMIUM',
             category: 'POLICY_DECISION',
             workweekKey,
             explanation: `Worked holiday multiplier (${holiday.workedHolidayMultiplier}x) is below 1.5x and not creditable toward overtime.`,
           });
-          continue;
         }
+        continue;
+      }
 
+      // Creditable extra premium from worked holiday hours: (multiplier - 1.0) * sliceRate * hours
+      let availableHolidayExtraExact = new Decimal(0);
+      for (const hs of holidayWorkedSlices) {
+        // Holiday premium only (excluding any stacked OT premium), less the part already
+        // used to satisfy the overtime premium on the same hours.
+        const extraMult = hs.absorbedOvertimeMultiplier
+          ? new Decimal(hs.multiplier).minus(hs.absorbedOvertimeMultiplier)
+          : workedHolidayMultDec.minus(1);
+        if (extraMult.gt(0)) {
+          const sliceRateMinor = hs.hourlyRateMinor ?? timecard.hourlyRate.minorUnits;
+          availableHolidayExtraExact = availableHolidayExtraExact.add(
+            new Decimal(sliceRateMinor).mul(hs.minutes).mul(extraMult).div(60),
+          );
+        }
+      }
+      const availableHolidayExtraMinor = availableHolidayExtraExact
+        .toDecimalPlaces(0, rounding)
+        .toNumber();
+
+      let creditMinor = 0;
+      if (eligibleOtSlices.length > 0) {
         const { regularRateMinorDecimal, usesBlendedRate } =
           this.computeWorkweekRegularRateMinor(
             weekSlices,
@@ -213,26 +264,7 @@ export class HolidayCreditResolver {
             holiday.unworkedHolidayIncludedInRegularRate,
           );
 
-        // Compute creditable extra premium from worked holiday hours: (multiplier - 1.0) * sliceRate * hours
-        let availableHolidayExtraExact = new Decimal(0);
-        for (const hs of holidayWorkedSlices) {
-          // Holiday premium only (excluding any stacked OT premium), less the part already
-          // used to satisfy the overtime premium on the same hours.
-          const extraMult = hs.absorbedOvertimeMultiplier
-            ? new Decimal(hs.multiplier).minus(hs.absorbedOvertimeMultiplier)
-            : workedHolidayMultDec.minus(1);
-          if (extraMult.gt(0)) {
-            const sliceRateMinor = hs.hourlyRateMinor ?? timecard.hourlyRate.minorUnits;
-            availableHolidayExtraExact = availableHolidayExtraExact.add(
-              new Decimal(sliceRateMinor).mul(hs.minutes).mul(extraMult).div(60),
-            );
-          }
-        }
-        const availableHolidayExtraMinor = availableHolidayExtraExact
-          .toDecimalPlaces(0, rounding)
-          .toNumber();
-
-        // Compute eligible OT extra premium owed using workweek weighted-average regular rate when blended
+        // Eligible OT extra premium owed, at the workweek weighted-average regular rate when blended
         let eligibleOtExtraExact = new Decimal(0);
         let totalEligibleOtMinutes = 0;
         for (const ot of eligibleOtSlices) {
@@ -252,7 +284,7 @@ export class HolidayCreditResolver {
           .toNumber();
 
         // Cap credit at eligible OT extra premium so total pay never drops below straight-time for actual hours worked
-        const creditMinor = Math.min(availableHolidayExtraMinor, eligibleOtExtraMinor);
+        creditMinor = Math.min(availableHolidayExtraMinor, eligibleOtExtraMinor);
         if (creditMinor > 0) {
           const lastOtSlice = eligibleOtSlices[eligibleOtSlices.length - 1]!;
           const targetLabels = [...new Set(eligibleOtSlices.map((s) => s.category))]
@@ -270,12 +302,17 @@ export class HolidayCreditResolver {
           });
         }
       }
+
+      const unused = availableHolidayExtraMinor - creditMinor;
+      if (unused > 0) unusedCreditMinorByWeek.set(workweekKey, unused);
     }
 
     return {
       slices: resolvedSlices,
       creditAdjustments,
       auditEntries,
+      creditableCategories: creditableOvertimeCategories(policy),
+      unusedCreditMinorByWeek,
     };
   }
 }

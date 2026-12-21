@@ -29,12 +29,12 @@ import {
 export const ENGINE_VERSION = '1.0.0';
 
 export const RULE_VERSIONS: Readonly<Record<string, string>> = {
-  'US-FLSA': '2026.3',
-  'US-CA': '2026.3',
-  'US-NV': '2026.3',
-  'US-AK': '2026.3',
-  'US-CO': '2026.3',
-  PR: '2026.3',
+  'US-FLSA': '2026.4',
+  'US-CA': '2026.4',
+  'US-NV': '2026.4',
+  'US-AK': '2026.4',
+  'US-CO': '2026.4',
+  PR: '2026.4',
 };
 
 export interface PayPeriodInput {
@@ -60,8 +60,11 @@ export interface PayrunTimeEntryInput {
 
 export interface BonusInput {
   readonly id: string;
-  readonly amountMinor: number;
+  /** Required unless bonusType is PERCENT_OF_TOTAL_EARNINGS. */
+  readonly amountMinor?: number;
   readonly bonusType: BonusType;
+  /** PERCENT_OF_TOTAL_EARNINGS only: the percentage, e.g. "10". */
+  readonly percentOfEarnings?: string;
   readonly paidOn: string;
   readonly earnedWorkweekKeys: readonly string[];
   readonly allocation?: BonusAllocationMethod;
@@ -115,7 +118,9 @@ export interface SerializablePayLine {
 export interface SerializableWorkweekHours {
   readonly workweekKey: string;
   readonly workedMinutes: number;
-  readonly overtime: { multiplier: string; minutes: number }[];
+  readonly overtime: { multiplier: string; minutes: number; creditableMinutes?: number }[];
+  readonly totalEarningsMinor?: number;
+  readonly unusedHolidayCreditMinor?: number;
 }
 
 export interface PayrunCalculationOutput {
@@ -133,6 +138,7 @@ export interface PayrunCalculationOutput {
   readonly ledger: PayLedger;
   readonly lines: readonly SerializablePayLine[];
   readonly workweekHours: readonly SerializableWorkweekHours[];
+  readonly revisedPriorWorkweeks: readonly SerializableWorkweekHours[];
   readonly auditTrail: readonly AuditEntry[];
 }
 
@@ -201,6 +207,22 @@ export interface RuleCatalogEntry {
   readonly flatSumBonusOvertime?: JurisdictionPolicy['flatSumBonusOvertime'];
 }
 
+function serializeWorkweekHours(w: WorkweekHours): SerializableWorkweekHours {
+  return {
+    workweekKey: w.workweekKey,
+    workedMinutes: w.workedMinutes,
+    overtime: w.overtime.map((o) => ({
+      multiplier: o.multiplier,
+      minutes: o.minutes,
+      ...(o.creditableMinutes !== undefined ? { creditableMinutes: o.creditableMinutes } : {}),
+    })),
+    ...(w.totalEarningsMinor !== undefined ? { totalEarningsMinor: w.totalEarningsMinor } : {}),
+    ...(w.unusedHolidayCreditMinor !== undefined
+      ? { unusedHolidayCreditMinor: w.unusedHolidayCreditMinor }
+      : {}),
+  };
+}
+
 function serializeStatement(
   stmt: PayStatement,
   payPeriod: PayPeriodInput,
@@ -229,11 +251,8 @@ function serializeStatement(
       amount: l.amount.toJSON(),
       ruleId: l.ruleId,
     })),
-    workweekHours: stmt.workweekHours.map((w) => ({
-      workweekKey: w.workweekKey,
-      workedMinutes: w.workedMinutes,
-      overtime: w.overtime.map((o) => ({ multiplier: o.multiplier, minutes: o.minutes })),
-    })),
+    workweekHours: stmt.workweekHours.map(serializeWorkweekHours),
+    revisedPriorWorkweeks: stmt.revisedPriorWorkweeks.map(serializeWorkweekHours),
     auditTrail: stmt.auditTrail,
   };
 }
@@ -244,7 +263,7 @@ export class CalculatePayrunUseCase {
   listRules(): readonly RuleCatalogEntry[] {
     return Object.values(JURISDICTION_PRESETS).map((preset) => ({
       id: preset.id,
-      version: RULE_VERSIONS[preset.id] ?? '2026.3',
+      version: RULE_VERSIONS[preset.id] ?? '2026.4',
       name: preset.name,
       dailyWindowMode: preset.dailyWindowMode,
       dailyOvertimeTiers: preset.dailyOvertimeTiers,
@@ -365,8 +384,9 @@ export class CalculatePayrunUseCase {
       }
       return {
         id: b.id,
-        amount: Money.fromMinorUnits(b.amountMinor, currency),
+        amount: b.amountMinor !== undefined ? Money.fromMinorUnits(b.amountMinor, currency) : undefined,
         bonusType: b.bonusType,
+        percentOfEarnings: b.percentOfEarnings,
         paidOn: b.paidOn,
         earnedWorkweekKeys: b.earnedWorkweekKeys,
         allocation: b.allocation,

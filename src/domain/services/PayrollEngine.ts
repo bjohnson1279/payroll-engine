@@ -17,6 +17,7 @@ import type { MinimumWageRule, PolicyConfig } from '../value-objects/PolicyConfi
 import { DomainValidationError } from '../types.js';
 import { BonusOvertimeCalculator } from './BonusOvertimeCalculator.js';
 import { HolidayCreditResolver } from './HolidayCreditResolver.js';
+import type { WorkweekHours } from '../value-objects/Bonus.js';
 import { OvertimeClassifier } from './OvertimeClassifier.js';
 
 function formatHours(minutes: number): string {
@@ -191,6 +192,37 @@ export class PayrollEngine {
     }
   }
 
+  /**
+   * The part of a slice's pay that is straight-time or overtime earnings for a
+   * percentage-of-total-earnings bonus (29 CFR 778.210): pay excluded from the regular rate
+   * is left out (PTO, unworked holiday pay unless included, and a worked-holiday premium of
+   * 1.5x or more beyond any overtime it covers).
+   */
+  private regularRateEarningsOf(
+    slice: {
+      category: string;
+      minutes: number;
+      multiplier: string;
+      stackedOvertimeMultiplier?: string;
+      absorbedOvertimeMultiplier?: string;
+    },
+    rateMinor: number,
+    payExact: Decimal,
+    unworkedHolidayIncluded: boolean,
+    excludedHolidayMultiplier: Decimal | undefined,
+  ): Decimal {
+    if (slice.category === 'PTO') return new Decimal(0);
+    if (slice.category === 'HOLIDAY_UNWORKED') return unworkedHolidayIncluded ? payExact : new Decimal(0);
+    if (slice.category !== 'HOLIDAY_WORKED' || excludedHolidayMultiplier === undefined) return payExact;
+    // Holiday premium beyond straight time, less any overtime premium it stands in for.
+    const coveredOvertime = slice.absorbedOvertimeMultiplier
+      ? new Decimal(slice.absorbedOvertimeMultiplier)
+      : new Decimal(1);
+    const excludedMult = excludedHolidayMultiplier.minus(coveredOvertime);
+    if (excludedMult.lte(0)) return payExact;
+    return payExact.minus(new Decimal(rateMinor).mul(slice.minutes).mul(excludedMult).div(60));
+  }
+
   calculate(timecard: Timecard, policy: PolicyConfig): PayStatement {
     const classification = this.overtimeClassifier.classify(timecard, policy);
     this.assertMinimumWage(classification.slices, timecard, policy);
@@ -239,13 +271,17 @@ export class PayrollEngine {
     let totalUnworkedHolidayMinutes = 0;
     let totalPtoMinutes = 0;
     let totalCreditsAppliedMinor = 0;
+    // Straight-time and overtime earnings per workweek (carry-in included): the base of a
+    // percentage-of-total-earnings bonus.
+    const earningsExactByWeek = new Map<string, Decimal>();
+    const workedHolidayMult = new Decimal(policy.holiday.workedHolidayMultiplier);
+    const holidayPremiumExcluded = workedHolidayMult.gte('1.5');
 
     // 1. Emit PayLines & PayLedgerEntries for classified slices
     for (const slice of holidayResolution.slices) {
-      // Prior-period carry-in hours shape classification but were paid in their own period.
-      if (timecard.carryInIntervalIds.has(slice.sourceIntervalId)) continue;
-      lineCounter += 1;
-      const lineId = `line-${lineCounter}`;
+      // Prior-period carry-in hours shape classification but were paid in their own period:
+      // they are priced only to count in the workweek's earnings.
+      const isCarryIn = timecard.carryInIntervalIds.has(slice.sourceIntervalId);
       const sliceRateMinor = slice.hourlyRateMinor ?? timecard.hourlyRate.minorUnits;
       const sliceBaseRate = Money.fromMinorUnits(sliceRateMinor, policy.currency);
       const weekRegularRate = regularRatesByWeek.get(slice.workweekKey);
@@ -289,6 +325,21 @@ export class PayrollEngine {
         exactMinorDecimal = payCalc.exactMinorDecimal;
       }
 
+      const earningsExact = this.regularRateEarningsOf(
+        slice,
+        sliceRateMinor,
+        new Decimal(exactMinorDecimal),
+        policy.holiday.unworkedHolidayIncludedInRegularRate,
+        holidayPremiumExcluded ? workedHolidayMult : undefined,
+      );
+      earningsExactByWeek.set(
+        slice.workweekKey,
+        (earningsExactByWeek.get(slice.workweekKey) ?? new Decimal(0)).add(earningsExact),
+      );
+      if (isCarryIn) continue;
+
+      lineCounter += 1;
+      const lineId = `line-${lineCounter}`;
       const line: PayLine = {
         id: lineId,
         category: slice.category,
@@ -408,11 +459,31 @@ export class PayrollEngine {
 
     // 3. Nondiscretionary bonuses: the bonus itself, plus the overtime it adds to every
     //    workweek it was earned in (current weeks and, as a true-up, prior weeks).
-    const workweekHours = BonusOvertimeCalculator.summarizeWorkweekHours(holidayResolution.slices);
-    const bonusResult = this.bonusOvertimeCalculator.calculate(timecard, policy, workweekHours);
-    rawAuditEntries.push(...bonusResult.auditEntries);
     const rounding =
       policy.roundingMode === 'HALF_EVEN' ? Decimal.ROUND_HALF_EVEN : Decimal.ROUND_HALF_UP;
+    const creditable = holidayResolution.creditableCategories;
+    const currentWeeks: WorkweekHours[] = BonusOvertimeCalculator.summarizeWorkweekHours(
+      holidayResolution.slices,
+      creditable,
+    ).map((w) => ({
+      ...w,
+      totalEarningsMinor: Math.max(
+        0,
+        (earningsExactByWeek.get(w.workweekKey) ?? new Decimal(0))
+          .toDecimalPlaces(0, rounding)
+          .toNumber(),
+      ),
+      ...(creditable
+        ? { unusedHolidayCreditMinor: holidayResolution.unusedCreditMinorByWeek.get(w.workweekKey) ?? 0 }
+        : {}),
+    }));
+    const bonusResult = this.bonusOvertimeCalculator.calculate(
+      timecard,
+      policy,
+      currentWeeks,
+      creditable !== undefined,
+    );
+    rawAuditEntries.push(...bonusResult.auditEntries);
     for (const item of bonusResult.items) {
       lineCounter += 1;
       const lineId = `line-${lineCounter}`;
@@ -422,6 +493,8 @@ export class PayrollEngine {
       );
       const baseRateMinor = item.rateMinorExact.toDecimalPlaces(0, rounding).toNumber();
       const hoursStr = formatHours(item.minutes);
+      const creditAppliedMinor = item.category === 'HOLIDAY_CREDIT_OFFSET' ? amount.minorUnits : 0;
+      totalCreditsAppliedMinor += creditAppliedMinor;
       lines.push({
         id: lineId,
         category: item.category,
@@ -444,7 +517,7 @@ export class PayrollEngine {
         baseRateMinor,
         multiplier: item.multiplier,
         amountMinor: amount.minorUnits,
-        creditAppliedMinor: 0,
+        creditAppliedMinor,
         ruleId: item.ruleId,
       });
       rawAuditEntries.push({
@@ -458,11 +531,13 @@ export class PayrollEngine {
         rateMinor: baseRateMinor,
         multiplier: item.multiplier,
         amountMinor: amount.minorUnits,
-        creditAppliedMinor: 0,
+        creditAppliedMinor,
         explanation:
           item.category === 'NONDISCRETIONARY_BONUS'
             ? `NONDISCRETIONARY_BONUS "${item.bonusId}" paid ${item.localDate}: $${amount.toDecimalString()} [${item.ruleId}]`
-            : `BONUS_OVERTIME_TRUE_UP "${item.bonusId}"${item.isPriorWorkweek ? ' (prior workweek)' : ''}: ${hoursStr}h overtime in workweek ${item.workweekKey} x bonus regular-rate increase $${item.rateMinorExact.div(100).toFixed(4)}/hr x ${item.multiplier} = $${amount.toDecimalString()} [${item.ruleId}]`,
+            : item.category === 'HOLIDAY_CREDIT_OFFSET'
+              ? `${item.explanation ?? 'Holiday premium credited against bonus overtime'} [${item.ruleId}]`
+              : `BONUS_OVERTIME_TRUE_UP "${item.bonusId}"${item.isPriorWorkweek ? ' (prior workweek)' : ''}: ${hoursStr}h overtime in workweek ${item.workweekKey} x bonus regular-rate increase $${item.rateMinorExact.div(100).toFixed(4)}/hr x ${item.multiplier} = $${amount.toDecimalString()} [${item.ruleId}]`,
         metadata: {
           bonusId: item.bonusId,
           exactMinorDecimal: item.amountMinorExact.toString(),
@@ -544,7 +619,8 @@ export class PayrollEngine {
       totalUnworkedHolidayMinutes,
       totalPtoMinutes,
       grossPay,
-      workweekHours,
+      workweekHours: bonusResult.workweekHours,
+      revisedPriorWorkweeks: bonusResult.revisedPriorWorkweeks,
       auditTrail,
     };
   }

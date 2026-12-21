@@ -120,6 +120,16 @@ Pass `bonuses` to pay a nondiscretionary bonus and the overtime it adds to the r
 
 The result has a `NONDISCRETIONARY_BONUS` line for the bonus and a `BONUS_OVERTIME_TRUE_UP` line per workweek and overtime multiplier. `US-CA` prices `FLAT_SUM` bonuses by the *Alvarado* method; see [COMPLIANCE_NOTES.md](./COMPLIANCE_NOTES.md).
 
+A bonus figured as a percentage of total earnings gives `percentOfEarnings` instead of `amountMinor`. The engine computes it from each earned week's straight-time and overtime earnings (`totalEarningsMinor`), and no true-up is owed on it (29 CFR 778.210):
+
+```json
+{ "id": "q3-pct", "bonusType": "PERCENT_OF_TOTAL_EARNINGS", "percentOfEarnings": "10", "paidOn": "2026-07-10", "earnedWorkweekKeys": ["2026-06-29", "2026-07-06"] }
+```
+
+With `holiday.creditMode: "OFFSET_WEEKLY_OT"`, worked-holiday premium a week left unused is credited against that week's bonus true-up (a `HOLIDAY_CREDIT_OFFSET` line with rule `FLSA_7H2_HOLIDAY_CREDIT_VS_BONUS_OVERTIME`).
+
+Store every statement's `workweekHours`, and replace stored weeks with its `revisedPriorWorkweeks`: a true-up adds to a prior week's earnings and a credit uses up its holiday premium, so the next bonus starts from the right figures.
+
 ### 4. Batch Payrun Evaluation (`POST /api/v1/payruns/batch`)
 
 Isolates per-record schema or domain validation errors without failing valid records in the batch (up to 100 items per request):

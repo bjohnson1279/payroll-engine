@@ -48,12 +48,22 @@ export const TimeEntrySchema = z.object({
 
 export const BonusSchema = z.object({
   id: z.string().min(1),
-  amountMinor: z.number().int().positive(),
+  amountMinor: z
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .describe('Bonus amount. Required unless bonusType is PERCENT_OF_TOTAL_EARNINGS, where it must be left out.'),
   bonusType: z
-    .enum(['FLAT_SUM', 'PRODUCTION'])
+    .enum(['FLAT_SUM', 'PRODUCTION', 'PERCENT_OF_TOTAL_EARNINGS'])
     .describe(
-      'FLAT_SUM: fixed amount (attendance, safety, retention). PRODUCTION: varies with output or earnings. Only changes the result where the jurisdiction has a flat-sum rule (US-CA).',
+      'FLAT_SUM: fixed amount (attendance, safety, retention). PRODUCTION: varies with output or earnings. Only changes the result where the jurisdiction has a flat-sum rule (US-CA). PERCENT_OF_TOTAL_EARNINGS: percentOfEarnings of each earned week\'s straight-time and overtime earnings, computed by the engine; owes no overtime true-up (29 CFR 778.210).',
     ),
+  percentOfEarnings: z
+    .string()
+    .regex(DECIMAL_STRING_REGEX, 'Must be a decimal string')
+    .optional()
+    .describe('PERCENT_OF_TOTAL_EARNINGS only: the percentage, e.g. "10" for 10%.'),
   paidOn: z.string().regex(ISO_DATE_REGEX, 'Must be YYYY-MM-DD').describe('Date the bonus is paid; must fall in payPeriod.'),
   earnedWorkweekKeys: z
     .array(z.string().regex(ISO_DATE_REGEX, 'Must be YYYY-MM-DD'))
@@ -64,7 +74,9 @@ export const BonusSchema = z.object({
   allocation: z
     .enum(['EQUAL_PER_WEEK', 'EQUAL_PER_HOUR'])
     .optional()
-    .describe('How the bonus is spread over its workweeks (29 CFR 778.209(b)). Default EQUAL_PER_WEEK.'),
+    .describe(
+      'How the bonus is spread over its workweeks (29 CFR 778.209(b)). Default EQUAL_PER_WEEK. Not used for PERCENT_OF_TOTAL_EARNINGS.',
+    ),
   description: z.string().optional(),
 });
 
@@ -75,8 +87,28 @@ export const WorkweekHoursSchema = z.object({
     z.object({
       multiplier: z.string().regex(DECIMAL_STRING_REGEX, 'Must be a decimal string'),
       minutes: z.number().int().nonnegative(),
+      creditableMinutes: z
+        .number()
+        .int()
+        .nonnegative()
+        .optional()
+        .describe('Of these minutes, those a worked-holiday premium may be credited against (OFFSET_WEEKLY_OT).'),
     }),
   ),
+  totalEarningsMinor: z
+    .number()
+    .int()
+    .nonnegative()
+    .optional()
+    .describe(
+      'Straight-time and overtime earnings of the week, the base of a PERCENT_OF_TOTAL_EARNINGS bonus. Required on a prior week such a bonus was earned in.',
+    ),
+  unusedHolidayCreditMinor: z
+    .number()
+    .int()
+    .nonnegative()
+    .optional()
+    .describe('Worked-holiday premium (OFFSET_WEEKLY_OT) not yet credited against overtime in the week.'),
 });
 
 export const FlatSumBonusOvertimeSchema = z.object({
@@ -332,6 +364,11 @@ export const PayrunCalculationResponseSchema = z.object({
   workweekHours: z
     .array(WorkweekHoursSchema)
     .describe('Worked and overtime minutes per workweek. Store to pass back as priorWorkweeks.'),
+  revisedPriorWorkweeks: z
+    .array(WorkweekHoursSchema)
+    .describe(
+      'Prior workweeks this pay run changed (bonus true-ups added to earnings, holiday credit used). Store these in place of the earlier records.',
+    ),
   auditTrail: z.array(AuditEntrySchema),
 });
 

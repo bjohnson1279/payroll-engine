@@ -22,6 +22,7 @@ const OT_CATEGORIES: ReadonlySet<string> = new Set([
 export const FLSA_BONUS_RULE_ID = 'FLSA_778_209_BONUS_REGULAR_RATE';
 export const BONUS_PAYMENT_RULE_ID = 'NONDISCRETIONARY_BONUS_PAYMENT';
 export const PERCENT_OF_EARNINGS_BONUS_RULE_ID = 'FLSA_778_210_PERCENT_OF_TOTAL_EARNINGS';
+export const BONUS_PREMIUM_RULE_ID = 'CA_FERRA_BONUS_IN_PREMIUM_RATE';
 export const BONUS_HOLIDAY_CREDIT_RULE_ID = 'FLSA_7H2_HOLIDAY_CREDIT_VS_BONUS_OVERTIME';
 
 /** One pay line the bonus produces, before rounding. */
@@ -29,7 +30,10 @@ export interface BonusPayItem {
   readonly bonusId: string;
   readonly category: Extract<
     PayCategory,
-    'NONDISCRETIONARY_BONUS' | 'BONUS_OVERTIME_TRUE_UP' | 'HOLIDAY_CREDIT_OFFSET'
+    | 'NONDISCRETIONARY_BONUS'
+    | 'BONUS_OVERTIME_TRUE_UP'
+    | 'BONUS_PREMIUM_TRUE_UP'
+    | 'HOLIDAY_CREDIT_OFFSET'
   >;
   readonly workweekKey: string;
   readonly localDate: string;
@@ -42,7 +46,7 @@ export interface BonusPayItem {
   readonly ruleId: string;
   /** True when the workweek lies before this pay run (a retroactive true-up). */
   readonly isPriorWorkweek: boolean;
-  /** HOLIDAY_CREDIT_OFFSET only: the audit explanation. */
+  /** HOLIDAY_CREDIT_OFFSET and BONUS_PREMIUM_TRUE_UP: the audit explanation. */
   readonly explanation?: string;
 }
 
@@ -67,6 +71,7 @@ interface WeekState {
   readonly isPrior: boolean;
   earningsMinor: number | undefined;
   unusedCreditMinor: number | undefined;
+  premiumPayMinor: number | undefined;
   changed: boolean;
 }
 
@@ -179,6 +184,7 @@ export class BonusOvertimeCalculator {
       states.set(week.workweekKey, {
         week,
         isPrior: false,
+        premiumPayMinor: week.premiumPayMinor,
         earningsMinor: week.totalEarningsMinor,
         unusedCreditMinor: week.unusedHolidayCreditMinor,
         changed: false,
@@ -194,6 +200,7 @@ export class BonusOvertimeCalculator {
       states.set(week.workweekKey, {
         week,
         isPrior: true,
+        premiumPayMinor: week.premiumPayMinor,
         earningsMinor: week.totalEarningsMinor,
         unusedCreditMinor: week.unusedHolidayCreditMinor,
         changed: false,
@@ -223,6 +230,7 @@ export class BonusOvertimeCalculator {
       ...s.week,
       ...(s.earningsMinor !== undefined ? { totalEarningsMinor: s.earningsMinor } : {}),
       ...(s.unusedCreditMinor !== undefined ? { unusedHolidayCreditMinor: s.unusedCreditMinor } : {}),
+      ...(s.premiumPayMinor !== undefined ? { premiumPayMinor: s.premiumPayMinor } : {}),
     });
     const all = [...states.values()].sort((a, b) => a.week.workweekKey.localeCompare(b.week.workweekKey));
     return {
@@ -298,6 +306,46 @@ export class BonusOvertimeCalculator {
       ruleId: PERCENT_OF_EARNINGS_BONUS_RULE_ID,
       isPriorWorkweek: false,
     });
+    for (const state of weeks) {
+      const minutes = state.week.premiumPayMinutes ?? 0;
+      if (minutes === 0) continue;
+      // The percentage raises the regular rate, and so each premium hour, by that percentage.
+      const amountExact = new Decimal(state.premiumPayMinor ?? 0).mul(fraction);
+      this.truePremiumPay(bonus, policy, state, amountExact.mul(60).div(minutes), items);
+    }
+  }
+
+  /**
+   * Meal, rest and reporting-time premiums are paid at the regular rate, which includes
+   * nondiscretionary bonuses (Ferra v. Loews, Cal. 2021). They are not overtime earnings, so
+   * totalEarningsMinor does not change.
+   */
+  private truePremiumPay(
+    bonus: NondiscretionaryBonus,
+    policy: PolicyConfig,
+    state: WeekState,
+    rateIncrease: Decimal,
+    items: BonusPayItem[],
+  ): void {
+    const minutes = state.week.premiumPayMinutes ?? 0;
+    if (minutes === 0) return;
+    const amountExact = rateIncrease.mul(minutes).div(60);
+    const { workweekKey } = state.week;
+    items.push({
+      bonusId: bonus.id,
+      category: 'BONUS_PREMIUM_TRUE_UP',
+      workweekKey,
+      localDate: bonus.paidOn,
+      minutes,
+      rateMinorExact: rateIncrease,
+      multiplier: '1',
+      amountMinorExact: amountExact,
+      ruleId: BONUS_PREMIUM_RULE_ID,
+      isPriorWorkweek: state.isPrior,
+      explanation: `BONUS_PREMIUM_TRUE_UP "${bonus.id}"${state.isPrior ? ' (prior workweek)' : ''}: ${minutes / 60}h of meal, rest and reporting-time premiums in workweek ${workweekKey} x bonus regular-rate increase $${dollars(rateIncrease)}/hr = $${dollars(amountExact)}`,
+    });
+    state.premiumPayMinor = (state.premiumPayMinor ?? 0) + this.roundMinor(policy, amountExact);
+    state.changed = true;
   }
 
   private calculateAmountBonus(
@@ -399,6 +447,8 @@ export class BonusOvertimeCalculator {
         }
         state.changed = true;
       }
+
+      this.truePremiumPay(bonus, policy, state, rateIncrease, items);
 
       if (holidayCreditApplies) {
         this.creditHolidayPremium(bonus, policy, state, rateIncrease, useFullMultiplier, ruleId, items, auditEntries);

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  applyJurisdictionOverrides,
   createPolicyRuleSet,
   Money,
   PayrollEngine,
@@ -8,6 +9,12 @@ import {
   US_FLSA_JURISDICTION,
   WorkInterval,
 } from '../../src/domain/index.js';
+
+// These cases use unbroken shifts to test overtime alone; see ca-shift-premiums.test.ts for meal premiums.
+const CA_OVERTIME_ONLY = applyJurisdictionOverrides(US_CA_JURISDICTION, {
+  overrideId: 'OVERTIME_ONLY',
+  shiftPremiums: { mealPeriod: null },
+});
 
 function makeLocalShift(
   id: string,
@@ -75,7 +82,7 @@ describe('Biweekly & Multi-Workweek Boundary Isolation', () => {
 
   it('CA: resets 7th consecutive workday streak cleanly at the workweek boundary', () => {
     const policy = createPolicyRuleSet({
-      jurisdiction: US_CA_JURISDICTION,
+      jurisdiction: CA_OVERTIME_ONLY,
       workweek: { startDayOfWeek: 1, startHourLocal: 0, timezone: 'America/Los_Angeles' },
     });
 

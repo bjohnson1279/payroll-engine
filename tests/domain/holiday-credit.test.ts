@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  applyJurisdictionOverrides,
   createPolicyConfig,
   Money,
   PayrollEngine,
@@ -8,6 +9,12 @@ import {
   US_FLSA_JURISDICTION,
   WorkInterval,
 } from '../../src/domain/index.js';
+
+// These cases use unbroken shifts to test overtime alone; see ca-shift-premiums.test.ts for meal premiums.
+const CA_OVERTIME_ONLY = applyJurisdictionOverrides(US_CA_JURISDICTION, {
+  overrideId: 'OVERTIME_ONLY',
+  shiftPremiums: { mealPeriod: null },
+});
 
 function makeUtcShift(
   id: string,
@@ -221,7 +228,7 @@ describe('Employer Holiday Policies & Credit / Anti-Double-Counting Rules', () =
 
     // Default (creditAgainstDailyOvertime omitted / false): no credit offset applied
     const defaultPolicy = createPolicyConfig({
-      jurisdiction: US_CA_JURISDICTION,
+      jurisdiction: CA_OVERTIME_ONLY,
       workweek: { startDayOfWeek: 1, startHourLocal: 0, timezone: 'America/Los_Angeles' },
       holiday: {
         holidayDates: ['2026-07-06'],
@@ -236,7 +243,7 @@ describe('Employer Holiday Policies & Credit / Anti-Double-Counting Rules', () =
 
     // Enabled creditAgainstDailyOvertime: credits $20 (capped at daily OT premium, never claws back remaining $60)
     const dailyCreditPolicy = createPolicyConfig({
-      jurisdiction: US_CA_JURISDICTION,
+      jurisdiction: CA_OVERTIME_ONLY,
       workweek: { startDayOfWeek: 1, startHourLocal: 0, timezone: 'America/Los_Angeles' },
       holiday: {
         holidayDates: ['2026-07-06'],
@@ -266,7 +273,7 @@ describe('Employer Holiday Policies & Credit / Anti-Double-Counting Rules', () =
       ],
     });
     const seventhCreditPolicy = createPolicyConfig({
-      jurisdiction: US_CA_JURISDICTION,
+      jurisdiction: CA_OVERTIME_ONLY,
       workweek: { startDayOfWeek: 1, startHourLocal: 0, timezone: 'America/Los_Angeles' },
       holiday: {
         holidayDates: ['2026-07-06'],

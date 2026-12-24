@@ -4,6 +4,7 @@ import type {
   JurisdictionPolicy,
   PolicyConfig,
   PolicyRuleSet,
+  ShiftPremiumRules,
   StateLocalOverrideHooks,
   WorkweekConfig,
 } from '../value-objects/PolicyConfig.js';
@@ -53,6 +54,25 @@ export const US_CA_JURISDICTION: JurisdictionPolicy = {
     ruleId: 'CA_ALVARADO_FLAT_SUM_BONUS',
     description:
       'Alvarado v. Dart Container (Cal. 2018): flat-sum bonus divided by non-overtime hours, paid at the full OT multiplier',
+  },
+  shiftPremiums: {
+    // Labor Code 226.7 and 512; Wage Orders sections 4(C), 5, 11 and 12
+    mealPeriod: {
+      ruleId: 'CA_MEAL_PERIOD_PREMIUM',
+      minimumMealMinutes: 30,
+      periods: [
+        { requiredAfterMinutes: 300, waivableUpToMinutes: 360 },
+        { requiredAfterMinutes: 600, waivableUpToMinutes: 720 },
+      ],
+    },
+    restPeriod: { ruleId: 'CA_REST_PERIOD_PREMIUM', minimumWorkedMinutes: 210 },
+    splitShift: { ruleId: 'CA_SPLIT_SHIFT_PREMIUM', maxMealMinutes: 60 },
+    reportingTime: {
+      ruleId: 'CA_REPORTING_TIME_PAY',
+      minimumMinutes: 120,
+      maximumMinutes: 240,
+      secondReportMinutes: 120,
+    },
   },
   consecutiveDayRule: {
     consecutiveDayNumber: 7,
@@ -229,6 +249,22 @@ export const JURISDICTION_PRESETS: Readonly<Record<string, JurisdictionPolicy>> 
   PR: PR_JURISDICTION,
 };
 
+function applyShiftPremiumOverrides(
+  base: ShiftPremiumRules | undefined,
+  overrides: StateLocalOverrideHooks['shiftPremiums'],
+): ShiftPremiumRules | undefined {
+  if (overrides === undefined) return base;
+  if (overrides === null) return undefined;
+  const pick = <T>(override: T | null | undefined, current: T | undefined): T | undefined =>
+    override === null ? undefined : (override ?? current);
+  return {
+    mealPeriod: pick(overrides.mealPeriod, base?.mealPeriod),
+    restPeriod: pick(overrides.restPeriod, base?.restPeriod),
+    splitShift: pick(overrides.splitShift, base?.splitShift),
+    reportingTime: pick(overrides.reportingTime, base?.reportingTime),
+  };
+}
+
 export function applyJurisdictionOverrides(
   base: JurisdictionPolicy,
   overrides: StateLocalOverrideHooks,
@@ -262,6 +298,7 @@ export function applyJurisdictionOverrides(
       overrides.flatSumBonusOvertime === null
         ? undefined
         : (overrides.flatSumBonusOvertime ?? base.flatSumBonusOvertime),
+    shiftPremiums: applyShiftPremiumOverrides(base.shiftPremiums, overrides.shiftPremiums),
     alternativeWorkweek:
       overrides.alternativeWorkweek === null
         ? undefined

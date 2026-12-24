@@ -20,7 +20,7 @@ Deterministic, auditable hourly payroll and overtime calculation engine built wi
 - **`src/domain/`** — Pure domain layer (zero HTTP, Fastify, Zod, or database imports):
   - Value Objects: `Money`, `WorkInterval`, `PolicyConfig` (`PolicyRuleSet`), `AuditEntry`
   - Entities: `Timecard`, `PayStatement`, `PayLedger`, `PayStatementDiff`
-  - Services: `WorkdaySegmenter`, `OvertimeClassifier`, `HolidayCreditResolver`, `PayrollEngine`
+  - Services: `WorkdaySegmenter`, `OvertimeClassifier`, `HolidayCreditResolver`, `ShiftPremiumCalculator`, `BonusOvertimeCalculator`, `PayrollEngine`
   - Jurisdiction Presets: `US-FLSA`, `US-CA`, `US-NV`, `US-AK`, `US-CO`, `PR`, plus 4/10 alternative workweek and employer coverage overrides
 - **`src/application/`** — Use-case orchestration (`CalculatePayrunUseCase`) and Zod input/output schemas (`schemas.ts`)
 - **`src/infrastructure/`** — JSON `FixtureLoader`, CLI runner (`cli.ts`), and stateless Fastify HTTP API (`http/`) with OpenAPI 3.1/Swagger UI and RFC 7807 error handling
@@ -129,6 +129,24 @@ A bonus figured as a percentage of total earnings gives `percentOfEarnings` inst
 With `holiday.creditMode: "OFFSET_WEEKLY_OT"`, worked-holiday premium a week left unused is credited against that week's bonus true-up (a `HOLIDAY_CREDIT_OFFSET` line with rule `FLSA_7H2_HOLIDAY_CREDIT_VS_BONUS_OVERTIME`).
 
 Store every statement's `workweekHours`, and replace stored weeks with its `revisedPriorWorkweeks`: a true-up adds to a prior week's earnings and a credit uses up its holiday premium, so the next bonus starts from the right figures.
+
+#### California break and shift premiums
+
+`US-CA` pays missed meal periods, split shifts, missed rest periods and reporting time as separate lines. Meal periods and split shifts are read from the gaps between `WORKED` entries, so **an unbroken entry of more than 5 hours owes a meal premium**. Use `workdays` for what the entries cannot show:
+
+```json
+{
+  "workdays": [
+    { "date": "2026-07-06", "missedRestPeriod": true },
+    { "date": "2026-07-07", "mealPeriod": "PROVIDED" },
+    { "date": "2026-07-08", "waivedMealPeriods": ["FIRST"] },
+    { "date": "2026-07-09", "scheduledMinutes": 480 },
+    { "date": "2026-07-10", "secondReportEntryIds": ["fri-callback"] }
+  ]
+}
+```
+
+`scheduledMinutes` means the employee reported for a shift of that length; leave it out for an absence. If your time source does not record meals, turn the meal rule off with `"policyOverrides": { "overrideId": "no-meal-records", "shiftPremiums": { "mealPeriod": null } }`. Rules and sources are in [COMPLIANCE_NOTES.md](./COMPLIANCE_NOTES.md).
 
 ### 4. Batch Payrun Evaluation (`POST /api/v1/payruns/batch`)
 

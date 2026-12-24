@@ -102,6 +102,48 @@ export interface FlatSumBonusOvertimeRule {
   readonly description?: string;
 }
 
+export interface MealPeriodRule {
+  /** Shortest off-duty gap between worked entries that counts as a meal period. Never rounded. */
+  readonly minimumMealMinutes: number;
+  /** First and, optionally, second meal period, in order. */
+  readonly periods: readonly {
+    /** Required when more than this is worked; must begin by the end of this many minutes of work. */
+    readonly requiredAfterMinutes: number;
+    /** May be waived by mutual consent when no more than this is worked in total. */
+    readonly waivableUpToMinutes: number;
+  }[];
+  readonly ruleId: string;
+}
+
+export interface RestPeriodRule {
+  /** No rest period is due in a day with less work than this. */
+  readonly minimumWorkedMinutes: number;
+  readonly ruleId: string;
+}
+
+export interface SplitShiftRule {
+  /** An unpaid gap longer than this is not a bona fide meal period, so it splits the shift. */
+  readonly maxMealMinutes: number;
+  readonly ruleId: string;
+}
+
+export interface ReportingTimeRule {
+  /** Bounds on the guaranteed half of the scheduled day. */
+  readonly minimumMinutes: number;
+  readonly maximumMinutes: number;
+  /** Guaranteed when the employee must report a second time in a workday. */
+  readonly secondReportMinutes: number;
+  readonly ruleId: string;
+}
+
+/** Pay owed beyond wages for hours worked; each part is independent. */
+export interface ShiftPremiumRules {
+  readonly mealPeriod?: MealPeriodRule;
+  readonly restPeriod?: RestPeriodRule;
+  readonly splitShift?: SplitShiftRule;
+  readonly reportingTime?: ReportingTimeRule;
+}
+
 export interface StateLocalOverrideHooks {
   readonly overrideId: string;
   readonly description?: string;
@@ -119,6 +161,10 @@ export interface StateLocalOverrideHooks {
   readonly minimumWage?: MinimumWageRule | null;
   /** Replace the flat-sum bonus overtime rule, or null to use the FLSA method. */
   readonly flatSumBonusOvertime?: FlatSumBonusOvertimeRule | null;
+  /** Replace single break or shift premium rules, or null (one or all) to turn them off. */
+  readonly shiftPremiums?: {
+    readonly [K in keyof ShiftPremiumRules]?: ShiftPremiumRules[K] | null;
+  } | null;
 }
 
 export interface JurisdictionPolicy {
@@ -137,6 +183,7 @@ export interface JurisdictionPolicy {
   readonly minimumWage?: MinimumWageRule;
   /** Absent: flat-sum bonuses use the FLSA method, like production bonuses. */
   readonly flatSumBonusOvertime?: FlatSumBonusOvertimeRule;
+  readonly shiftPremiums?: ShiftPremiumRules;
   readonly appliedOverrides?: readonly string[];
 }
 

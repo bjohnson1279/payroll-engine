@@ -33,18 +33,18 @@ npm test
 npm run typecheck
 npm run build
 npm run cli -- fixtures/ca-8h-12h-7th-day.json --summary
-npm run server
+API_AUTH=off npm run server   # local use only; see Authentication
 ```
 
 ### Run with Docker
 
 ```bash
 # Build and start with Docker Compose
-docker compose up --build
+API_AUTH=off docker compose up --build
 
 # Or build and run directly
 docker build -t payroll-calc-engine .
-docker run --rm -p 3000:3000 payroll-calc-engine
+docker run --rm -p 3000:3000 -e API_AUTH=off payroll-calc-engine
 
 # Run the CLI against a bundled fixture inside the container
 docker run --rm payroll-calc-engine \
@@ -56,7 +56,36 @@ Once running (default `http://localhost:3000`):
 - **Interactive Swagger UI:** `http://localhost:3000/docs`
 - **OpenAPI 3.1 JSON Spec:** `http://localhost:3000/docs/json`
 
-Every response includes `X-Engine-Version` and `X-Correlation-Id` traceability headers, and errors follow RFC 7807 (`application/problem+json` — `400` for schema validation errors with field paths, `422` for domain invariant violations).
+Every response includes `X-Engine-Version` and `X-Correlation-Id` traceability headers, and errors follow RFC 7807 (`application/problem+json` — `401` for a missing or unknown API key, `429` over the rate limit, `400` for schema validation errors with field paths, `422` for domain invariant violations).
+
+## Authentication and Rate Limiting
+
+Every `/api/v1` endpoint except `/health` needs an API key. The server **does not start** without `API_KEYS`, unless `API_AUTH=off` is set for local use.
+
+```bash
+npm run keys:create -- acme
+# or, from the image:
+docker run --rm payroll-calc-engine node dist/src/infrastructure/apiKeyCli.js acme
+```
+
+This prints the key, which goes to the client, and an `acme:<sha256>` entry for the server. The server only ever holds the hash, so a lost key cannot be recovered, only replaced. The client sends the key with each request:
+
+```bash
+export API_KEY=pk_...
+curl -s http://localhost:3000/api/v1/rules -H "Authorization: Bearer $API_KEY" | jq
+```
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `API_KEYS` | none | Comma-separated `client:sha256` entries |
+| `API_AUTH` | `on` | `off` lets anyone call the API |
+| `RATE_LIMIT_PER_MINUTE` | `120` | Requests per client per minute, over all its keys. `/payruns/batch` has its own limit of a tenth of this (12), because a full batch takes most of a second of CPU |
+
+- **Rotate a key:** add a second entry with the same client name, restart, move the client over, then remove the old entry. **Revoke** by removing the entry and restarting.
+- **Limits:** responses carry `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset`, and a `429` adds `Retry-After` in seconds.
+- **Several instances:** each process counts on its own, so clients get the limit once per instance. Give `@fastify/rate-limit` a shared Redis store in `accessControl.ts` before scaling out or running on Lambda.
+- **Not covered:** `/health`, `/docs` and requests with bad keys are not rate limited. Use HTTPS, and put a proxy or firewall in front of a public server.
+- Every client may use every endpoint. Request logs name the `client`.
 
 ## API Endpoints (`/api/v1`)
 
@@ -69,13 +98,14 @@ curl -s http://localhost:3000/api/v1/health | jq
 ### 2. List Supported Jurisdiction Rules
 
 ```bash
-curl -s http://localhost:3000/api/v1/rules | jq
+curl -s http://localhost:3000/api/v1/rules -H "Authorization: Bearer $API_KEY" | jq
 ```
 
 ### 3. Preview / Calculate Single Payrun (`POST /api/v1/payruns/preview` & `POST /api/v1/payruns/calculate`)
 
 ```bash
 curl -s -X POST http://localhost:3000/api/v1/payruns/preview \
+  -H "Authorization: Bearer $API_KEY" \
   -H "Content-Type: application/json" \
   -H "X-Correlation-Id: demo-calc-001" \
   -d '{
@@ -193,10 +223,11 @@ Name the place with `localityCode`, and the higher of its rate and the state's a
 
 ### 4. Batch Payrun Evaluation (`POST /api/v1/payruns/batch`)
 
-Isolates per-record schema or domain validation errors without failing valid records in the batch (up to 100 items per request):
+Isolates per-record schema or domain validation errors without failing valid records in the batch (up to 100 items per request, 12 requests per minute by default):
 
 ```bash
 curl -s -X POST http://localhost:3000/api/v1/payruns/batch \
+  -H "Authorization: Bearer $API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
     "items": [
@@ -225,6 +256,7 @@ Computes deterministic net hour and cent deltas per pay bucket between two paylo
 
 ```bash
 curl -s -X POST http://localhost:3000/api/v1/payruns/diff \
+  -H "Authorization: Bearer $API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
     "previousPayload": {

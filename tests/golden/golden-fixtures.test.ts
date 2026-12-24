@@ -13,7 +13,7 @@ describe('Golden JSON Fixtures, FixtureLoader, CLI Runner & Preview Endpoint', (
   let app: FastifyInstance;
 
   beforeAll(async () => {
-    app = await buildServer({ logger: false });
+    app = await buildServer({ auth: 'off', logger: false });
     await app.ready();
   });
 

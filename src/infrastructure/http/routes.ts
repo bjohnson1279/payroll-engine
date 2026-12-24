@@ -8,6 +8,7 @@ import {
   type PayrunCalculationOutput,
 } from '../../application/CalculatePayrunUseCase.js';
 import { DomainValidationError, type CategoryTotal } from '../../domain/index.js';
+import { batchLimitPerMinute } from './config.js';
 import { formatZodIssues } from './errorHandler.js';
 import {
   BatchPayrunRequestSchema,
@@ -21,16 +22,22 @@ import {
   RulesResponseSchema,
 } from './schemas.js';
 
+/** Responses of every route that needs an API key. */
+const ACCESS_ERRORS = { 401: ProblemDetailsSchema, 429: ProblemDetailsSchema };
+
 export function registerV1Routes(
   app: FastifyInstance,
-  useCase: CalculatePayrunUseCase = new CalculatePayrunUseCase(),
+  useCase: CalculatePayrunUseCase,
+  rateLimitPerMinute: number,
 ): void {
   const typedApp = app.withTypeProvider<ZodTypeProvider>();
 
   typedApp.get(
     '/health',
     {
+      config: { public: true, rateLimit: false },
       schema: {
+        security: [],
         tags: ['System'],
         summary: 'Health check and engine/rule version metadata',
         response: {
@@ -55,6 +62,7 @@ export function registerV1Routes(
         summary: 'List supported jurisdiction profiles and configurable thresholds',
         response: {
           200: RulesResponseSchema,
+          ...ACCESS_ERRORS,
         },
       },
     },
@@ -107,6 +115,7 @@ export function registerV1Routes(
           200: PayrunCalculationResponseSchema,
           400: ProblemDetailsSchema,
           422: ProblemDetailsSchema,
+          ...ACCESS_ERRORS,
         },
       },
     },
@@ -127,6 +136,7 @@ export function registerV1Routes(
           200: PayrunCalculationResponseSchema,
           400: ProblemDetailsSchema,
           422: ProblemDetailsSchema,
+          ...ACCESS_ERRORS,
         },
       },
     },
@@ -139,6 +149,7 @@ export function registerV1Routes(
   typedApp.post(
     '/payruns/batch',
     {
+      config: { rateLimit: { max: batchLimitPerMinute(rateLimitPerMinute) } },
       schema: {
         tags: ['Payruns'],
         summary:
@@ -147,6 +158,7 @@ export function registerV1Routes(
         response: {
           200: BatchPayrunResponseSchema,
           400: ProblemDetailsSchema,
+          ...ACCESS_ERRORS,
         },
       },
     },
@@ -270,6 +282,7 @@ export function registerV1Routes(
           200: DiffPayrunResponseSchema,
           400: ProblemDetailsSchema,
           422: ProblemDetailsSchema,
+          ...ACCESS_ERRORS,
         },
       },
     },

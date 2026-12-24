@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import Fastify, { type FastifyInstance } from 'fastify';
+import Fastify, { type FastifyInstance, type FastifyServerOptions } from 'fastify';
 import fastifySwagger from '@fastify/swagger';
 import fastifySwaggerUi from '@fastify/swagger-ui';
 import {
@@ -12,17 +12,23 @@ import {
   CalculatePayrunUseCase,
   ENGINE_VERSION,
 } from '../../application/CalculatePayrunUseCase.js';
+import { registerAccessControl } from './accessControl.js';
+import type { ApiKeys } from './apiKeys.js';
+import { DEFAULT_RATE_LIMIT_PER_MINUTE } from './config.js';
 import { httpErrorHandler } from './errorHandler.js';
 import { registerV1Routes } from './routes.js';
 import { CalculatePayrunRequestSchema } from './schemas.js';
 
 export interface BuildServerOptions {
-  readonly logger?: boolean;
+  /** Accepted API keys. 'off' lets anyone call the API, so it has to be asked for. */
+  readonly auth: ApiKeys | 'off';
+  readonly rateLimitPerMinute?: number;
+  readonly logger?: FastifyServerOptions['logger'];
   readonly useCase?: CalculatePayrunUseCase;
 }
 
 export async function buildServer(
-  options: BuildServerOptions = {},
+  options: BuildServerOptions,
 ): Promise<FastifyInstance> {
   const app = Fastify({
     logger: options.logger ?? false,
@@ -53,6 +59,12 @@ export async function buildServer(
           'Stateless, deterministic, auditable hourly payroll and overtime calculation API with data-driven US jurisdiction policies.',
         version: ENGINE_VERSION,
       },
+      components: {
+        securitySchemes: {
+          apiKey: { type: 'http', scheme: 'bearer', description: 'API key issued to the client.' },
+        },
+      },
+      security: [{ apiKey: [] }],
       tags: [
         { name: 'System', description: 'Health and version metadata' },
         { name: 'Rules', description: 'Supported jurisdiction rule catalogs' },
@@ -89,11 +101,13 @@ export async function buildServer(
     },
   });
 
+  const rateLimitPerMinute = options.rateLimitPerMinute ?? DEFAULT_RATE_LIMIT_PER_MINUTE;
   const useCase = options.useCase ?? new CalculatePayrunUseCase();
 
   await app.register(
     async (v1) => {
-      registerV1Routes(v1, useCase);
+      await registerAccessControl(v1, options.auth, rateLimitPerMinute);
+      registerV1Routes(v1, useCase, rateLimitPerMinute);
     },
     { prefix: '/api/v1' },
   );

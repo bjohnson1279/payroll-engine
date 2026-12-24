@@ -6,7 +6,7 @@ describe('Payroll Engine HTTP API (/api/v1)', () => {
   let app: FastifyInstance;
 
   beforeAll(async () => {
-    app = await buildServer({ logger: false });
+    app = await buildServer({ auth: 'off', logger: false });
     await app.ready();
   });
 

@@ -18,6 +18,14 @@ export interface ProblemDetails {
   readonly errors?: readonly ProblemFieldError[];
 }
 
+const ACCESS_PROBLEMS: Readonly<Record<number, { type: string; title: string }>> = {
+  401: { type: 'https://payroll-engine.dev/problems/unauthorized', title: 'Unauthorized' },
+  429: {
+    type: 'https://payroll-engine.dev/problems/rate-limit-exceeded',
+    title: 'Too Many Requests',
+  },
+};
+
 export function formatZodIssues(err: ZodError): ProblemFieldError[] {
   return err.issues.map((issue) => ({
     path: issue.path.length > 0 ? issue.path.map(String).join('.') : '$',
@@ -113,6 +121,7 @@ export function httpErrorHandler(
         ? 'https://payroll-engine.dev/problems/internal-error'
         : 'https://payroll-engine.dev/problems/request-error',
     title: statusCode >= 500 ? 'Internal Server Error' : 'Bad Request',
+    ...ACCESS_PROBLEMS[statusCode],
     status: statusCode,
     detail: statusCode >= 500 ? 'An unexpected error occurred.' : error.message,
     instance,

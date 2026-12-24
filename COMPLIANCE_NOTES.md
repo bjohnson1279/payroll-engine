@@ -9,7 +9,7 @@
 ## Modeling Scope & Key Assumptions
 
 1. **US Federal FLSA (`US-FLSA`) & Multi-Rate Regular Rate**
-   - Models the baseline 40-hour workweek 1.5x overtime threshold for non-exempt hourly employees, enforced independently per workweek (no cross-week averaging across biweekly pay periods).
+   - Models the baseline 40-hour workweek 1.5x overtime threshold for non-exempt employees, hourly or salaried (section 8), enforced independently per workweek (no cross-week averaging across biweekly pay periods).
    - Excludes unworked holiday and PTO hours from overtime hour accumulation by default (`unworkedHolidayCountsTowardOvertime: false`, `ptoCountsTowardOvertime: false`).
    - Implements **FLSA 29 CFR §778.115 multi-rate weighted-average regular rate** per workweek when shifts carry distinct hourly rates (`WorkInterval.hourlyRateMinor` / `rateCode`), and optionally includes unworked holiday pay in the regular-rate numerator when `unworkedHolidayIncludedInRegularRate: true`. Emits a `WEIGHTED_AVERAGE_REGULAR_RATE` `POLICY_DECISION` audit entry whenever blended regular-rate pricing applies.
    - **Nondiscretionary bonuses (29 CFR §778.208-.210):** a bonus passed in `bonuses` is paid as a `NONDISCRETIONARY_BONUS` line and included in the regular rate of every workweek listed in `earnedWorkweekKeys`. The extra overtime it creates is paid as `BONUS_OVERTIME_TRUE_UP` lines: allocated bonus / all hours worked in the week x (multiplier - 1) per overtime hour. Because the overtime premium is linear in the regular rate, this equals recomputing the week with the bonus in the numerator.
@@ -39,7 +39,7 @@
      - Nevada's daily overtime gate compares the base hourly rate only, so additional earnings never switch daily overtime off.
      - Weekend or holiday pay at 1.5x or more may be excludable under FLSA section 7(e)(6); do not enter it as a differential.
      - Not modeled: percentage differentials (convert to an hourly amount), the section 7(i) retail commission exemption and its state versions, the section 7(g) piece-rate alternative, and hourly guarantees against piece earnings (778.111(b)).
-   - Does **not** model fluctuating workweek arrangements.
+   - Does **not** model fluctuating workweek arrangements: a salary always covers a fixed number of hours (section 8).
    - Supports configurable `StateLocalOverrideHooks` and `EmployerCoverageOverride` for layering state, municipal, or CBA rules on top of the federal baseline.
 
 2. **California (`US-CA`)**
@@ -179,3 +179,29 @@
 
 9. **Timestamp & Timezone Precision**
    - `WorkInterval.create` requires explicit ISO-8601 UTC (`Z`/`z`) or numeric offset (`±HH:MM` / `±HHMM`) designators on `startUtc` and `endUtc`, rejecting ambiguous offset-less local wall-clock strings with a `DomainValidationError` (`422` over HTTP).
+
+8. **Salaried Employees** (`salary`, sources checked 2026-12-24)
+   - **Minimum salary for exempt employees.** A salary below the minimum rejects the pay run. It is compared for a full pay period, before proration and deductions. Where a new minimum starts within a pay period, each scheduled workday counts at its own amount.
+
+     | Preset | 2026, per week | 2027, per week | No minimum for | Source |
+     | --- | --- | --- | --- | --- |
+     | `US-FLSA` | $684 | $684, no change; the 2024 increase was vacated | Doctors, lawyers, teachers, outside sales | [US DOL](https://www.dol.gov/agencies/whd/overtime/salary-levels), [final rule of 2026-05-15](https://www.federalregister.gov/documents/2026/05/15/2026-09839/defining-and-delimiting-the-exemptions-for-executive-administrative-professional-outside-sales-and) |
+     | `US-CA` | $1,352 ($70,304 a year) | $1,392 ($72,384 a year) | Outside sales | Twice the state minimum wage for 40 hours ([DLSE](https://dir.ca.gov/dlse/FAQ_overtime.htm)); local rates do not count |
+     | `US-CA`, computer professionals | $122,573.13 a year | $127,108.34 a year | | [CA DIR](https://www.dir.ca.gov/oprl/ComputerSoftware.htm) |
+     | `US-NV` | $684 | $684 | As federal | NAC 608.125(3) uses the federal definitions |
+     | `US-AK` | $1,040, then $1,120 from 2026-07-01 | $1,200 from 2027-07-01 | Outside sales | Twice the minimum wage for 40 hours, AS 23.10.055(b) ([AK DOLWD](https://dol.alaska.gov/lss/ballot-1-faq-2025.html)) |
+     | `US-CO` | $1,111.23 | $1,151.23 * | Doctors, lawyers, teachers, outside sales | [CDLE 2026 order](https://cdle.colorado.gov/sites/cdle/files/adopted_2026_pay_calc_order_7_ccr_1103-14_12.8.25.docx), [Rule 2.5](https://www.law.cornell.edu/regulations/colorado/7-CCR-1103-1-2) |
+     | `PR` | $455 | $455 | Doctors, lawyers, teachers, outside sales | [US DOL](https://www.dol.gov/agencies/whd/overtime/salary-levels), [Regulation 13](https://trabajo.pr.gov/docs/Normas_del_Trabajo/Reglamentos/Reglamento_Num_13_5ta_Rev_2005_Define_los_Terminos_Administrador_Ejecutivo_y_Profesional.pdf) |
+
+     \* The official 2027 order could not be opened. Two independent sources give the amount: [ADP](https://sbshrs.adpinfo.com/blog/minimum-salary-requirements-for-overtime-exemption-in-2027) and [Epstein Becker Green](https://www.ebglaw.com/workforce-bulletin/state-minimum-wage-and-exemption-thresholds-to-increase-on-january-1-2027).
+
+     Colorado amounts before 2026 and the California computer amount before 2026 are not loaded; the audit trail says so (`..._UNCONFIRMED`), and no minimum is checked for those dates.
+   - **Colorado** also requires an exempt salary to cover minimum wage for all hours worked, local rates included. That is checked per workweek against the entries given, so give the hours.
+   - **The duties test is not checked.** The caller states the exemption, and every statement records that in an audit entry (`FLSA_541_EXEMPT_STATUS`).
+   - **Deductions from an exempt salary** ([29 CFR 541.602](https://www.law.cornell.edu/cfr/text/29/541.602)) are accepted for full days of personal absence, sickness (under a bona fide sick-pay plan, not checked) or disciplinary suspension (under a written policy, not checked), for whole workweeks without work, and for any part of a day of family and medical leave. Others are rejected. In California a suspension may not be deducted ([CalChamber](https://p-hrcalifornia.calchamber.com/hr-library/recruiting-hiring/exempt-nonexempt/deductions-from-an-exempt-employees-salary), citing DLSE), nor part of a day ([DLSE letter 2009-11-23](https://www.dir.ca.gov/dlse/opinions/2009-11-23.pdf)). Exemptions with no minimum salary have no such limits. A whole workweek without work is judged by the entries and pay period given, so for a week that continues into the next period, make sure no work follows.
+   - **Salaried employees who earn overtime.** The regular rate is the weekly salary / the hours it is agreed to cover, rounded up to the cent ([29 CFR 778.113](https://www.law.cornell.edu/cfr/text/29/778.113)). A semi-monthly salary is x 24 / 52, a monthly one x 12 / 52. Overtime is paid at the full multiplier on top of the salary, and non-overtime hours beyond the agreed ones at straight time. The salary can cover at most 40 hours a week; [California](https://dir.ca.gov/dlse/FAQ_overtime.htm) (Labor Code 515(d)), [Colorado](https://www.law.cornell.edu/regulations/colorado/7-CCR-1103-1-1) (Rule 1.8.2) and Alaska (8 AAC 15.100) figure it the same way unless fewer hours were agreed. Nevada (NAC 608.125(2)) and [Puerto Rico](https://bvirtualogp.pr.gov/ogp/Bvirtual/leyesreferencia/PDF/2-ingles/379-1948.pdf) (Act 379) divide by hours worked when no rate is agreed; in overtime weeks the engine's method pays at least as much.
+     - Time off is taken from the agreed hours only when unpaid. Paid leave and holidays do not raise pay when the hours are worked on another day of the week.
+     - A percentage bonus is figured on the week's salary, or on the value of its hours if that is higher.
+   - **Proration and deductions.** Someone employed for part of a period is paid, per scheduled workday, the higher of its share of the pay period and of the week, up to the full salary. An unpaid day deducts the lower of the two.
+   - **Points to confirm with counsel:** whether Alaska excuses doctors, lawyers and teachers from the minimum salary (treated as not excused); the choice of daily share when prorating.
+   - Not modeled: the fluctuating workweek (29 CFR 778.114), exempt computer professionals and California physicians paid by the hour, the highly compensated employee test, counting bonuses toward the minimum salary (29 CFR 541.602(a)(3)), fee-basis pay, offsets for jury, witness or military pay, penalties for major safety violations, the separate California rules for private-school teachers and fast-food managers, and a salary that changes within a pay period (split the change at a pay period).

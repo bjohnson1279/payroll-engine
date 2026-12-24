@@ -28,7 +28,9 @@ export type PayCategory =
   | 'SERVICE_CHARGE'
   | 'TIPS'
   | 'EARNINGS_OVERTIME_TRUE_UP'
-  | 'EARNINGS_PREMIUM_TRUE_UP';
+  | 'EARNINGS_PREMIUM_TRUE_UP'
+  | 'SALARY'
+  | 'SALARY_DEDUCTION';
 
 /**
  * Pay other than hourly wages and bonuses. TIPS are paid out through payroll; CASH_TIPS were
@@ -52,6 +54,30 @@ export type AdditionalEarningType =
  * owed on it, because the percentage of the overtime pay already is that overtime.
  */
 export type BonusType = 'FLAT_SUM' | 'PRODUCTION' | 'PERCENT_OF_TOTAL_EARNINGS';
+
+export type PayFrequency = 'WEEKLY' | 'BIWEEKLY' | 'SEMI_MONTHLY' | 'MONTHLY';
+
+/**
+ * The overtime exemption the employer has determined a salaried employee meets, or NONE for one
+ * who earns overtime. The engine checks the salary, never the job duties.
+ */
+export type SalaryExemption =
+  | 'NONE'
+  | 'EXECUTIVE'
+  | 'ADMINISTRATIVE'
+  | 'PROFESSIONAL'
+  | 'COMPUTER'
+  | 'DOCTOR_OR_LAWYER'
+  | 'TEACHER'
+  | 'OUTSIDE_SALES';
+
+/** Grounds on which an exempt salary may be reduced (29 CFR 541.602(b)). */
+export type UnpaidAbsenceReason =
+  | 'PERSONAL'
+  | 'SICKNESS'
+  | 'DISCIPLINARY_SUSPENSION'
+  | 'FAMILY_MEDICAL_LEAVE'
+  | 'NO_WORK_ALL_WEEK';
 
 /** 29 CFR §778.209(b): when a bonus cannot be traced to specific weeks, spread it equally. */
 export type BonusAllocationMethod = 'EQUAL_PER_WEEK' | 'EQUAL_PER_HOUR';

@@ -4,6 +4,7 @@ import {
   LOCAL_MINIMUM_WAGES,
   describeExpiringRates,
   loadedRates,
+  loadedSalaryMinimums,
   ratesRunningOut,
   type LoadedRate,
 } from '../../src/domain/index.js';
@@ -20,7 +21,7 @@ const rate = (id: string, ratesKnownThrough: string): LoadedRate => ({
 });
 
 // This test reads today's date on purpose. If it fails, follow docs/wage-rate-check.md.
-describe('Loaded minimum wages', () => {
+describe('Loaded minimum wages and exempt salaries', () => {
   it(`do not run out within ${LEAD_DAYS} days`, () => {
     const today = new Date().toISOString().slice(0, 10);
     const expiring = ratesRunningOut(today, LEAD_DAYS);
@@ -43,6 +44,28 @@ describe('Loaded minimum wages', () => {
     }
   });
 
+  it('cover the exempt salary of every jurisdiction, each with an end date and a source', () => {
+    const minimums = loadedSalaryMinimums();
+    expect(minimums.map((m) => m.id)).toEqual(Object.keys(JURISDICTION_PRESETS));
+    for (const m of minimums) {
+      expect(m.source, m.id).toMatch(/^https:\/\//);
+      for (const schedule of [m.schedule, m.computerSchedule ?? m.schedule]) {
+        const dates = schedule.map((s) => s.effectiveDate);
+        expect(dates, `${m.id} steps in date order`).toEqual([...new Set(dates)].sort());
+        expect(dates.at(-1)! <= m.ratesKnownThrough, `${m.id} ends after its newest amount`).toBe(true);
+      }
+    }
+  });
+
+  it('keep the California and Alaska exempt salary at 80 hours of minimum wage', () => {
+    for (const code of ['US-CA', 'US-AK']) {
+      const { minimumWage, exemptSalary } = JURISDICTION_PRESETS[code]!;
+      expect(exemptSalary!.schedule).toEqual(
+        minimumWage!.schedule.map((s) => ({ effectiveDate: s.effectiveDate, weeklyMinor: s.hourlyMinor * 80 })),
+      );
+    }
+  });
+
   it('end the day before the first anniversary of the newest rate in every locality', () => {
     for (const { code, tiers, ratesKnownThrough } of Object.values(LOCAL_MINIMUM_WAGES)) {
       const [year, month, day] = tiers[0]!.schedule.at(-1)!.effectiveDate.split('-').map(Number);
@@ -60,6 +83,10 @@ describe('Loaded minimum wages', () => {
 describe('Rates running out', () => {
   const rates = [rate('winter', '2027-12-31'), rate('summer', '2027-06-30')];
   const on = (date: string) => ratesRunningOut(date, 30, rates).map((r) => r.id);
+
+  it('include exempt salaries unless told otherwise', () => {
+    expect(ratesRunningOut('2027-12-31', 1).map((r) => r.name)).toContain('US Federal FLSA Baseline (Illustrative), exempt salary');
+  });
 
   it('are reported once they no longer cover the whole lead time, soonest first', () => {
     expect(on('2027-05-31')).toEqual([]);

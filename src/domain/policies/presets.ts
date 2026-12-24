@@ -1,15 +1,49 @@
 import type {
   AlternativeWorkweekConfig,
+  ExemptSalaryRule,
   HolidayPolicyConfig,
   JurisdictionPolicy,
   LocalWageConfig,
+  MinimumWageStep,
   PolicyConfig,
   PolicyRuleSet,
   ShiftPremiumRules,
   StateLocalOverrideHooks,
+  WeeklySalaryStep,
   WorkweekConfig,
 } from '../value-objects/PolicyConfig.js';
 import type { RoundingMode } from '../types.js';
+
+/** California and Alaska set the exempt salary at twice the state minimum wage for 40 hours. */
+const twiceMinimumWage = (schedule: readonly MinimumWageStep[]): WeeklySalaryStep[] =>
+  schedule.map((s) => ({ effectiveDate: s.effectiveDate, weeklyMinor: s.hourlyMinor * 2 * 40 }));
+
+const weeklyFromAnnual = (effectiveDate: string, annualMinor: number): WeeklySalaryStep => ({
+  effectiveDate,
+  weeklyMinor: annualMinor / 52,
+});
+
+const CA_MINIMUM_WAGES: readonly MinimumWageStep[] = [
+  { effectiveDate: '2025-01-01', hourlyMinor: 1650 },
+  { effectiveDate: '2026-01-01', hourlyMinor: 1690 },
+  { effectiveDate: '2027-01-01', hourlyMinor: 1740 },
+];
+
+const AK_MINIMUM_WAGES: readonly MinimumWageStep[] = [
+  { effectiveDate: '2025-07-01', hourlyMinor: 1300 },
+  { effectiveDate: '2026-07-01', hourlyMinor: 1400 },
+  { effectiveDate: '2027-07-01', hourlyMinor: 1500 },
+];
+
+// 29 CFR 541.600. The 2024 increases were vacated, so the 2020 level applies.
+const FLSA_EXEMPT_SALARY: ExemptSalaryRule = {
+  ruleId: 'FLSA_EXEMPT_SALARY',
+  schedule: [{ effectiveDate: '2020-01-01', weeklyMinor: 68_400 }],
+  notRequiredFor: ['DOCTOR_OR_LAWYER', 'TEACHER', 'OUTSIDE_SALES'],
+  // No change is scheduled, so this date only makes sure the amount is confirmed every year.
+  ratesKnownThrough: '2027-12-31',
+  source: 'https://www.dol.gov/agencies/whd/overtime/salary-levels',
+};
 
 export const US_FLSA_JURISDICTION: JurisdictionPolicy = {
   id: 'US-FLSA',
@@ -27,6 +61,7 @@ export const US_FLSA_JURISDICTION: JurisdictionPolicy = {
     ratesKnownThrough: '2027-12-31',
     source: 'https://www.dol.gov/agencies/whd/minimum-wage/state',
   },
+  exemptSalary: FLSA_EXEMPT_SALARY,
 };
 
 export const US_CA_JURISDICTION: JurisdictionPolicy = {
@@ -52,9 +87,21 @@ export const US_CA_JURISDICTION: JurisdictionPolicy = {
   weeklyOvertimeRuleId: 'CA_WEEKLY_OT_40H',
   minimumWage: {
     ruleId: 'CA_STATE_MINIMUM_WAGE',
-    schedule: [{ effectiveDate: '2025-01-01', hourlyMinor: 1650 }, { effectiveDate: '2026-01-01', hourlyMinor: 1690 }, { effectiveDate: '2027-01-01', hourlyMinor: 1740 }],
+    schedule: CA_MINIMUM_WAGES,
     ratesKnownThrough: '2027-12-31',
     source: 'https://www.dir.ca.gov/dlse/faq_minimumwage.htm',
+  },
+  exemptSalary: {
+    // Labor Code 515(a) and, for computer professionals, 515.5
+    ruleId: 'CA_EXEMPT_SALARY',
+    schedule: twiceMinimumWage(CA_MINIMUM_WAGES),
+    computerSchedule: [
+      weeklyFromAnnual('2026-01-01', 12_257_313),
+      weeklyFromAnnual('2027-01-01', 12_710_834),
+    ],
+    notRequiredFor: ['OUTSIDE_SALES'],
+    ratesKnownThrough: '2027-12-31',
+    source: 'https://www.dir.ca.gov/oprl/ComputerSoftware.htm',
   },
   flatSumBonusOvertime: {
     method: 'NON_OVERTIME_HOURS_FULL_MULTIPLIER',
@@ -132,6 +179,8 @@ export const US_NV_JURISDICTION: JurisdictionPolicy = {
     ratesKnownThrough: '2027-12-31',
     source: 'https://labor.nv.gov/uploadedFiles/labornvgov/content/Employer/26.06.29%20Annual%20Bulletin%20-%20Daily%20Overtime.pdf',
   },
+  // NAC 608.125 uses the federal definitions.
+  exemptSalary: FLSA_EXEMPT_SALARY,
 };
 
 export const US_AK_JURISDICTION: JurisdictionPolicy = {
@@ -151,9 +200,17 @@ export const US_AK_JURISDICTION: JurisdictionPolicy = {
   weeklyOvertimeRuleId: 'AK_WEEKLY_OT_40H',
   minimumWage: {
     ruleId: 'AK_STATE_MINIMUM_WAGE',
-    schedule: [{ effectiveDate: '2025-07-01', hourlyMinor: 1300 }, { effectiveDate: '2026-07-01', hourlyMinor: 1400 }, { effectiveDate: '2027-07-01', hourlyMinor: 1500 }],
+    schedule: AK_MINIMUM_WAGES,
     ratesKnownThrough: '2027-12-31',
     source: 'https://labor.alaska.gov/lss/documents/Ballot_Measure_1_FAQ.pdf',
+  },
+  exemptSalary: {
+    // AS 23.10.055(b)
+    ruleId: 'AK_EXEMPT_SALARY',
+    schedule: twiceMinimumWage(AK_MINIMUM_WAGES),
+    notRequiredFor: ['OUTSIDE_SALES'],
+    ratesKnownThrough: '2027-12-31',
+    source: 'https://dol.alaska.gov/lss/ballot-1-faq-2025.html',
   },
 };
 
@@ -188,6 +245,18 @@ export const US_CO_JURISDICTION: JurisdictionPolicy = {
     ratesKnownThrough: '2027-12-31',
     source: 'https://cdle.colorado.gov/sites/g/files/lrnvjt4661/files/adopted_2027_pay_calc_order_7_ccr_1103-14_11.5.2026.pdf',
   },
+  exemptSalary: {
+    // COMPS Order Rule 2.5 and the yearly PAY CALC Order
+    ruleId: 'CO_EXEMPT_SALARY',
+    schedule: [
+      { effectiveDate: '2026-01-01', weeklyMinor: 111_123 },
+      { effectiveDate: '2027-01-01', weeklyMinor: 115_123 },
+    ],
+    notRequiredFor: ['DOCTOR_OR_LAWYER', 'TEACHER', 'OUTSIDE_SALES'],
+    mustCoverMinimumWage: true,
+    ratesKnownThrough: '2027-12-31',
+    source: 'https://cdle.colorado.gov/sites/g/files/lrnvjt4661/files/adopted_2027_pay_calc_order_7_ccr_1103-14_11.5.2026.pdf',
+  },
 };
 
 export const PR_JURISDICTION: JurisdictionPolicy = {
@@ -212,6 +281,15 @@ export const PR_JURISDICTION: JurisdictionPolicy = {
     // No change is scheduled, so this date only makes sure the rate is confirmed every year.
     ratesKnownThrough: '2027-12-31',
     source: 'https://bvirtualogp.pr.gov/ogp/Bvirtual/leyesreferencia/PDF/2-ingles/47-2021.pdf',
+  },
+  exemptSalary: {
+    // Regulation 13 (5th rev.) and the special federal level for Puerto Rico
+    ruleId: 'PR_EXEMPT_SALARY',
+    schedule: [{ effectiveDate: '2020-01-01', weeklyMinor: 45_500 }],
+    notRequiredFor: ['DOCTOR_OR_LAWYER', 'TEACHER', 'OUTSIDE_SALES'],
+    // No change is scheduled, so this date only makes sure the amount is confirmed every year.
+    ratesKnownThrough: '2027-12-31',
+    source: 'https://www.dol.gov/agencies/whd/overtime/salary-levels',
   },
   consecutiveDayRule: {
     consecutiveDayNumber: 7,
@@ -313,6 +391,10 @@ export function applyJurisdictionOverrides(
       overrides.minimumWage === null
         ? undefined
         : (overrides.minimumWage ?? base.minimumWage),
+    exemptSalary:
+      overrides.exemptSalary === null
+        ? undefined
+        : (overrides.exemptSalary ?? base.exemptSalary),
     flatSumBonusOvertime:
       overrides.flatSumBonusOvertime === null
         ? undefined

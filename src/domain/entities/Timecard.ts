@@ -7,6 +7,7 @@ import {
 } from '../value-objects/Bonus.js';
 import { validateAdditionalEarning, type AdditionalEarning } from '../value-objects/AdditionalEarning.js';
 import type { Money } from '../value-objects/Money.js';
+import type { Salary } from '../value-objects/Salary.js';
 import { validateWorkdayFacts, type WorkdayFacts } from '../value-objects/WorkdayFacts.js';
 import type { WorkInterval } from '../value-objects/WorkInterval.js';
 
@@ -37,6 +38,8 @@ export interface TimecardProps {
   readonly workdays?: readonly WorkdayFacts[];
   /** Shift differentials, commissions, piece rates, service charges and tips. */
   readonly additionalEarnings?: readonly AdditionalEarning[];
+  /** Set for a salaried employee; hourlyRate is then the salary's hourly equivalent. */
+  readonly salary?: Salary;
 }
 
 export const DEFAULT_MAX_INTERVAL_MINUTES = 1440;
@@ -51,6 +54,7 @@ export class Timecard {
   public readonly priorWorkweeks: readonly WorkweekHours[];
   public readonly workdays: readonly WorkdayFacts[];
   public readonly additionalEarnings: readonly AdditionalEarning[];
+  public readonly salary: Salary | undefined;
 
   private constructor(props: TimecardProps) {
     this.id = props.id;
@@ -62,6 +66,7 @@ export class Timecard {
     this.priorWorkweeks = props.priorWorkweeks ?? [];
     this.workdays = props.workdays ?? [];
     this.additionalEarnings = props.additionalEarnings ?? [];
+    this.salary = props.salary;
   }
 
   static create(props: TimecardProps): Timecard {
@@ -87,6 +92,21 @@ export class Timecard {
       if (interval.durationMinutes() > maxIntervalMinutes) {
         throw new DomainValidationError(
           `WorkInterval "${interval.id}" lasts ${interval.durationMinutes() / 60}h, longer than the ${maxIntervalMinutes / 60}h maximum (likely a missed clock-out)`,
+        );
+      }
+    }
+
+    if (props.salary) {
+      for (const i of props.intervals) {
+        if (i.hourlyRateMinor !== undefined || i.paidByOutput || i.tipCreditMinor > 0) {
+          throw new DomainValidationError(
+            `Entry "${i.id}" has its own pay (a rate, paidByOutput or a tip credit), but the employee is paid by salary`,
+          );
+        }
+      }
+      if (props.salary.isExempt && (props.workdays ?? []).length > 0) {
+        throw new DomainValidationError(
+          'workdays gives break and shift facts, which do not apply to an exempt employee',
         );
       }
     }

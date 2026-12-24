@@ -3,6 +3,7 @@ import type {
   HolidayCreditMode,
   PayCategory,
   RoundingMode,
+  SalaryExemption,
 } from '../types.js';
 
 export interface OvertimeTier {
@@ -30,6 +31,30 @@ export interface MinimumWageRule {
   readonly ruleId: string;
   readonly description?: string;
   /** Last date the schedule was confirmed for. Set on every preset; see loadedRates(). */
+  readonly ratesKnownThrough?: string;
+  /** Official page the schedule was read from. */
+  readonly source?: string;
+}
+
+export interface WeeklySalaryStep {
+  /** Local YYYY-MM-DD date the minimum takes effect (inclusive). */
+  readonly effectiveDate: string;
+  /** Minor units per week; a fraction where the law sets an annual amount. */
+  readonly weeklyMinor: number;
+}
+
+/** The least salary an employee can be paid and still be exempt from overtime. */
+export interface ExemptSalaryRule {
+  readonly ruleId: string;
+  readonly schedule: readonly WeeklySalaryStep[];
+  /** Used for the COMPUTER exemption instead of `schedule`, where the law sets its own amount. */
+  readonly computerSchedule?: readonly WeeklySalaryStep[];
+  /** Exemptions with no salary requirement, and so no limits on salary deductions either. */
+  readonly notRequiredFor?: readonly SalaryExemption[];
+  /** The weekly salary must also cover minimum wage for every hour worked (Colorado). */
+  readonly mustCoverMinimumWage?: boolean;
+  readonly description?: string;
+  /** Last date the schedule was confirmed for. Set on every preset; see loadedSalaryMinimums(). */
   readonly ratesKnownThrough?: string;
   /** Official page the schedule was read from. */
   readonly source?: string;
@@ -210,6 +235,8 @@ export interface StateLocalOverrideHooks {
    * rate still applies over a replacement; null turns both off.
    */
   readonly minimumWage?: MinimumWageRule | null;
+  /** Replace the minimum salary for exempt employees, or null to disable the check. */
+  readonly exemptSalary?: ExemptSalaryRule | null;
   /** Replace the flat-sum bonus overtime rule, or null to use the FLSA method. */
   readonly flatSumBonusOvertime?: FlatSumBonusOvertimeRule | null;
   /** Replace the tip credit rule (e.g. a city's own limit), or null to allow none. */
@@ -234,6 +261,7 @@ export interface JurisdictionPolicy {
   readonly alternativeWorkweek?: AlternativeWorkweekConfig;
   readonly employerCoverage?: EmployerCoverageOverride;
   readonly minimumWage?: MinimumWageRule;
+  readonly exemptSalary?: ExemptSalaryRule;
   /** Absent: flat-sum bonuses use the FLSA method, like production bonuses. */
   readonly flatSumBonusOvertime?: FlatSumBonusOvertimeRule;
   readonly shiftPremiums?: ShiftPremiumRules;

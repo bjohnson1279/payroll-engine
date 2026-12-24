@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { buildServer } from '../../src/infrastructure/http/server.js';
+import { week } from '../payruns.js';
 
 describe('Payroll Engine HTTP API (/api/v1)', () => {
   let app: FastifyInstance;
@@ -914,6 +915,48 @@ describe('Payroll Engine HTTP API (/api/v1)', () => {
       });
       expect(res.statusCode).toBe(422);
       expect(res.json().detail).toContain('percentOfEarnings');
+    });
+  });
+
+  describe('Salaried pay', () => {
+    const { baseRateMinor: _rate, ...unpaid } = { ...week('2026-07-06', 9), policyOverrides: undefined };
+    const send = (salary: object, extra: object = {}) =>
+      app.inject({ method: 'POST', url: '/api/v1/payruns/calculate', payload: { ...unpaid, salary, ...extra } });
+    const terms = { amountMinor: 100_000, payFrequency: 'WEEKLY' };
+
+    it('pays a salary with overtime, and an exempt one without', async () => {
+      const overtime = await send({ ...terms, exemption: 'NONE' });
+      expect(overtime.statusCode).toBe(200);
+      expect(overtime.json().grossPay.minorUnits).toBe(118_750);
+
+      const exempt = await send(
+        { ...terms, exemption: 'EXECUTIVE', unpaidAbsences: [{ date: '2026-07-10', reason: 'SICKNESS' }] },
+        { entries: [] },
+      );
+      expect(exempt.statusCode).toBe(200);
+      expect(exempt.json().grossPay.minorUnits).toBe(80_000);
+      expect(exempt.json().totalsByCategory.SALARY_DEDUCTION.amountMinor).toBe(-20_000);
+    });
+
+    it('returns 422 for an exempt salary below the minimum, unless the check is overridden', async () => {
+      const low = { ...terms, amountMinor: 60_000, exemption: 'EXECUTIVE' };
+      const res = await send(low);
+      expect(res.statusCode).toBe(422);
+      expect(res.json().detail).toContain('$684.00 a week');
+      const off = await send(low, { policyOverrides: { overrideId: 'x', exemptSalary: null } });
+      expect(off.statusCode).toBe(200);
+    });
+
+    it('returns 400 when the exemption is left out, so it is always a deliberate choice', async () => {
+      expect((await send(terms)).statusCode).toBe(400);
+    });
+
+    it('lists the minimum salary of every jurisdiction in GET /rules', async () => {
+      const { rules } = (await app.inject({ method: 'GET', url: '/api/v1/rules' })).json();
+      const california = rules.find((r: { id: string }) => r.id === 'US-CA');
+      expect(california.exemptSalary.schedule.at(-1)).toEqual({ effectiveDate: '2027-01-01', weeklyMinor: 139_200 });
+      expect(california.exemptSalary.computerSchedule).toHaveLength(2);
+      expect(rules.every((r: { exemptSalary?: object }) => r.exemptSalary)).toBe(true);
     });
   });
 });

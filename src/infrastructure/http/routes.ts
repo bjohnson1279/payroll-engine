@@ -86,6 +86,14 @@ export function registerV1Routes(
           minimumWage: rule.minimumWage
             ? { ...rule.minimumWage, schedule: [...rule.minimumWage.schedule] }
             : undefined,
+          exemptSalary: rule.exemptSalary
+            ? {
+                ...rule.exemptSalary,
+                schedule: [...rule.exemptSalary.schedule],
+                computerSchedule: rule.exemptSalary.computerSchedule && [...rule.exemptSalary.computerSchedule],
+                notRequiredFor: rule.exemptSalary.notRequiredFor && [...rule.exemptSalary.notRequiredFor],
+              }
+            : undefined,
           localMinimumWages: rule.localMinimumWages.map((local) => ({
             ...local,
             tiers: local.tiers.map((tier) => ({ ...tier, schedule: [...tier.schedule] })),

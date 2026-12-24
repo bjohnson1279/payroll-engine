@@ -30,6 +30,19 @@ export const PayCategorySchema = z.enum([
   'TIPS',
   'EARNINGS_OVERTIME_TRUE_UP',
   'EARNINGS_PREMIUM_TRUE_UP',
+  'SALARY',
+  'SALARY_DEDUCTION',
+]);
+
+export const SalaryExemptionSchema = z.enum([
+  'NONE',
+  'EXECUTIVE',
+  'ADMINISTRATIVE',
+  'PROFESSIONAL',
+  'COMPUTER',
+  'DOCTOR_OR_LAWYER',
+  'TEACHER',
+  'OUTSIDE_SALES',
 ]);
 
 export const RoundingModeSchema = z.enum(['HALF_EVEN', 'HALF_UP']);
@@ -46,6 +59,45 @@ export const RateSchema = z.object({
   code: z.string().min(1).optional(),
   rateMinor: z.number().int().nonnegative(),
   isPrimary: z.boolean().optional(),
+});
+
+export const SalarySchema = z.object({
+  amountMinor: z.number().int().positive().optional().describe('Salary for one full pay period. Give this or annualMinor.'),
+  annualMinor: z.number().int().positive().optional().describe('Salary for a year, divided by 52, 26, 24 or 12 pay periods.'),
+  payFrequency: z
+    .enum(['WEEKLY', 'BIWEEKLY', 'SEMI_MONTHLY', 'MONTHLY'])
+    .describe('Must fit the length of payPeriod.'),
+  exemption: SalaryExemptionSchema.describe(
+    'NONE: the employee earns overtime on top of the salary. Otherwise the overtime exemption the employer has determined applies; the salary is checked against the jurisdiction minimum, but job duties are not checked.',
+  ),
+  weeklyMinutes: z
+    .number()
+    .int()
+    .positive()
+    .max(10080)
+    .optional()
+    .describe('Agreed hours a week the salary covers, in minutes (default 2400). At most 2400 with exemption NONE.'),
+  scheduledDaysOfWeek: z
+    .array(z.number().int().min(1).max(7))
+    .min(1)
+    .max(7)
+    .optional()
+    .describe('Weekdays normally worked, 1 = Monday to 7 = Sunday (default Monday to Friday).'),
+  employedFrom: z.string().regex(ISO_DATE_REGEX, 'Must be YYYY-MM-DD').optional().describe('First day employed. The salary is prorated if it falls in payPeriod.'),
+  employedThrough: z.string().regex(ISO_DATE_REGEX, 'Must be YYYY-MM-DD').optional().describe('Last day employed. The salary is prorated if it falls in payPeriod.'),
+  unpaidAbsences: z
+    .array(
+      z.object({
+        date: z.string().regex(ISO_DATE_REGEX, 'Must be YYYY-MM-DD'),
+        minutes: z.number().int().positive().optional().describe('Leave out for the whole workday.'),
+        reason: z
+          .enum(['PERSONAL', 'SICKNESS', 'DISCIPLINARY_SUSPENSION', 'FAMILY_MEDICAL_LEAVE', 'NO_WORK_ALL_WEEK'])
+          .optional()
+          .describe('Required for exempt employees, whose salary may be reduced only as 29 CFR 541.602(b) allows.'),
+      }),
+    )
+    .optional()
+    .describe('Time off deducted from the salary. A date in the 7 days before payPeriod.startDate describes a shared workweek and is not deducted again.'),
 });
 
 export const TimeEntrySchema = z.object({
@@ -302,6 +354,30 @@ export const MinimumWageRuleSchema = z.object({
   description: z.string().optional(),
 });
 
+const WeeklySalaryScheduleSchema = z
+  .array(
+    z.object({
+      effectiveDate: z.string().regex(ISO_DATE_REGEX),
+      weeklyMinor: z.number().nonnegative().describe('A fraction where the law sets an annual amount.'),
+    }),
+  )
+  .min(1);
+
+export const ExemptSalaryRuleSchema = z.object({
+  ruleId: z.string().min(1),
+  schedule: WeeklySalaryScheduleSchema,
+  computerSchedule: WeeklySalaryScheduleSchema.optional().describe('Used for the COMPUTER exemption instead of schedule.'),
+  notRequiredFor: z
+    .array(SalaryExemptionSchema)
+    .optional()
+    .describe('Exemptions with no salary requirement.'),
+  mustCoverMinimumWage: z
+    .boolean()
+    .optional()
+    .describe('The weekly salary must also cover minimum wage for every hour worked.'),
+  description: z.string().optional(),
+});
+
 export const LocalMinimumWageSchema = z.object({
   code: z.string(),
   name: z.string(),
@@ -353,6 +429,9 @@ export const PolicyOverridesSchema = z.object({
     .describe(
       'Replace the jurisdiction minimum wage (e.g. for a locality that is not listed), or null to disable the check. The rate of a localityCode still applies where it is higher.',
     ),
+  exemptSalary: ExemptSalaryRuleSchema.nullable()
+    .optional()
+    .describe('Replace the minimum salary for exempt employees, or null to disable the check.'),
   flatSumBonusOvertime: FlatSumBonusOvertimeSchema.nullable()
     .optional()
     .describe('Replace the flat-sum bonus overtime rule, or null to use the FLSA method.'),
@@ -400,6 +479,7 @@ export const CalculatePayrunRequestSchema = z
     baseRateMinor: z.number().int().nonnegative().optional(),
     baseRateDecimal: z.string().regex(DECIMAL_STRING_REGEX).optional(),
     rates: z.array(RateSchema).min(1).optional(),
+    salary: SalarySchema.optional().describe('Pay by salary, instead of baseRateMinor, baseRateDecimal or rates. entries may then be empty.'),
     jurisdictionCode: z.string().min(1),
     localityCode: z
       .string()
@@ -461,9 +541,10 @@ export const CalculatePayrunRequestSchema = z
     (data) =>
       data.baseRateMinor !== undefined ||
       data.baseRateDecimal !== undefined ||
-      (data.rates !== undefined && data.rates.length > 0),
+      (data.rates !== undefined && data.rates.length > 0) ||
+      data.salary !== undefined,
     {
-      message: 'One of baseRateMinor, baseRateDecimal, or rates must be provided',
+      message: 'One of baseRateMinor, baseRateDecimal, rates, or salary must be provided',
       path: ['baseRateMinor'],
     },
   );
@@ -665,6 +746,10 @@ export const RuleCatalogEntrySchema = z.object({
   flatSumBonusOvertime: FlatSumBonusOvertimeSchema.optional(),
   shiftPremiums: ShiftPremiumRulesSchema.optional(),
   tipCredit: TipCreditRuleSchema.optional(),
+  exemptSalary: ExemptSalaryRuleSchema.extend({
+    ratesKnownThrough: z.string().optional().describe('Last date the schedule was confirmed for.'),
+    source: z.string().optional(),
+  }).optional(),
   localMinimumWages: z.array(LocalMinimumWageSchema),
 });
 

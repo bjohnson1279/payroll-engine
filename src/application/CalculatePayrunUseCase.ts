@@ -7,6 +7,8 @@ import {
   Money,
   PayrollEngine,
   resolveLocalWageRules,
+  Salary,
+  salaryWorkweekKeys,
   Timecard,
   WorkdaySegmenter,
   WorkInterval,
@@ -28,6 +30,7 @@ import {
   type PolicyDecisionDiffEntry,
   type PolicyRuleSet,
   type RoundingMode,
+  type SalaryTerms,
   type StateLocalOverrideHooks,
   type WorkdayFacts,
   type WorkIntervalKind,
@@ -37,12 +40,12 @@ import {
 export const ENGINE_VERSION = '1.0.0';
 
 export const RULE_VERSIONS: Readonly<Record<string, string>> = {
-  'US-FLSA': '2026.7',
-  'US-CA': '2026.8',
-  'US-NV': '2026.7',
-  'US-AK': '2026.7',
-  'US-CO': '2026.8',
-  PR: '2026.7',
+  'US-FLSA': '2026.8',
+  'US-CA': '2026.9',
+  'US-NV': '2026.8',
+  'US-AK': '2026.8',
+  'US-CO': '2026.9',
+  PR: '2026.8',
 };
 
 export interface PayPeriodInput {
@@ -55,6 +58,9 @@ export interface RateInput {
   readonly rateMinor: number;
   readonly isPrimary?: boolean;
 }
+
+/** Pay by salary instead of by the hour; see SalaryTerms. */
+export type SalaryInput = SalaryTerms;
 
 export interface PayrunTimeEntryInput {
   readonly id: string;
@@ -112,6 +118,8 @@ export interface CalculatePayrunInput {
   readonly baseRateMinor?: number;
   readonly baseRateDecimal?: string;
   readonly rates?: readonly RateInput[];
+  /** Instead of baseRateMinor, baseRateDecimal or rates. Time entries are then optional. */
+  readonly salary?: SalaryInput;
   readonly jurisdictionCode: string;
   /**
    * City or county the work was done in, e.g. "US-CA-SAN-FRANCISCO". Its minimum wage applies
@@ -260,6 +268,7 @@ export interface RuleCatalogEntry {
   readonly flatSumBonusOvertime?: JurisdictionPolicy['flatSumBonusOvertime'];
   readonly shiftPremiums?: JurisdictionPolicy['shiftPremiums'];
   readonly tipCredit?: JurisdictionPolicy['tipCredit'];
+  readonly exemptSalary?: JurisdictionPolicy['exemptSalary'];
   readonly localMinimumWages: readonly LocalMinimumWage[];
 }
 
@@ -325,7 +334,7 @@ export class CalculatePayrunUseCase {
   listRules(): readonly RuleCatalogEntry[] {
     return Object.values(JURISDICTION_PRESETS).map((preset) => ({
       id: preset.id,
-      version: RULE_VERSIONS[preset.id] ?? '2026.7',
+      version: RULE_VERSIONS[preset.id] ?? '2026.8',
       name: preset.name,
       dailyWindowMode: preset.dailyWindowMode,
       dailyOvertimeTiers: preset.dailyOvertimeTiers,
@@ -339,6 +348,7 @@ export class CalculatePayrunUseCase {
       flatSumBonusOvertime: preset.flatSumBonusOvertime,
       shiftPremiums: preset.shiftPremiums,
       tipCredit: preset.tipCredit,
+      exemptSalary: preset.exemptSalary,
       localMinimumWages: Object.values(LOCAL_MINIMUM_WAGES).filter((l) => l.jurisdictionId === preset.id),
     }));
   }
@@ -360,7 +370,8 @@ export class CalculatePayrunUseCase {
 
     const currency = (input.currency ?? 'USD').toUpperCase();
     const roundingMode = input.roundingMode ?? 'HALF_EVEN';
-    const hourlyRate = this.resolveHourlyRate(input, currency, roundingMode);
+    const salary = this.resolveSalary(input, currency, roundingMode);
+    const hourlyRate = salary?.hourlyRate ?? this.resolveHourlyRate(input, currency, roundingMode);
 
     const localityCodes = new Set(
       [input, ...input.entries, ...(input.priorPeriodEntries ?? [])]
@@ -529,6 +540,7 @@ export class CalculatePayrunUseCase {
       priorWorkweeks: input.priorWorkweeks,
       workdays,
       additionalEarnings,
+      salary,
     });
 
     return { timecard, policy };
@@ -553,10 +565,37 @@ export class CalculatePayrunUseCase {
 
     const { timecard, policy } = this.prepare(input);
     for (const week of timecard.priorWorkweeks) earned.delete(week.workweekKey);
+    if (timecard.salary) {
+      for (const key of salaryWorkweekKeys(timecard.salary, policy.workweek)) earned.delete(key);
+    }
     for (const item of new WorkdaySegmenter().segment(timecard.intervals, policy)) {
       if (item.kind === 'WORKED') earned.delete(item.workweekKey);
     }
     return [...earned].sort();
+  }
+
+  private resolveSalary(
+    input: CalculatePayrunInput,
+    currency: string,
+    roundingMode: RoundingMode,
+  ): Salary | undefined {
+    if (!input.salary) return undefined;
+    if (
+      input.baseRateMinor !== undefined ||
+      input.baseRateDecimal !== undefined ||
+      (input.rates?.length ?? 0) > 0
+    ) {
+      throw new DomainValidationError(
+        'Give either a salary or an hourly rate (baseRateMinor, baseRateDecimal or rates), not both',
+      );
+    }
+    return Salary.create({
+      ...input.salary,
+      periodStart: input.payPeriod.startDate,
+      periodEnd: input.payPeriod.endDate,
+      currency,
+      roundingMode,
+    });
   }
 
   private resolveHourlyRate(
@@ -575,7 +614,7 @@ export class CalculatePayrunUseCase {
       return Money.fromMinorUnits(primary.rateMinor, currency);
     }
     throw new DomainValidationError(
-      'One of baseRateMinor, baseRateDecimal, or a non-empty rates array must be provided',
+      'One of baseRateMinor, baseRateDecimal, a non-empty rates array, or salary must be provided',
     );
   }
 

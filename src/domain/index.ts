@@ -1,4 +1,5 @@
 export * from './types.js';
+export * from './value-objects/AdditionalEarning.js';
 export * from './value-objects/AuditEntry.js';
 export * from './value-objects/Bonus.js';
 export * from './value-objects/Money.js';
@@ -14,3 +15,4 @@ export * from './services/HolidayCreditResolver.js';
 export * from './services/PayrollEngine.js';
 export * from './services/ShiftPremiumCalculator.js';
 export * from './services/BonusOvertimeCalculator.js';
+export * from './services/AdditionalEarningsCalculator.js';

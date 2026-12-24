@@ -64,6 +64,7 @@ export class ShiftPremiumCalculator {
     timecard: Timecard,
     policy: PolicyConfig,
     regularRateOf: (workweekKey: string) => Decimal,
+    outputMinorByDate: ReadonlyMap<string, number> = new Map(),
   ): ShiftPremiumResult {
     const rules = policy.jurisdiction.shiftPremiums;
     if (!rules) {
@@ -76,8 +77,12 @@ export class ShiftPremiumCalculator {
     }
     const items: ShiftPremiumItem[] = [];
     const auditEntries: Omit<AuditEntry, 'sequence'>[] = [];
+    const workdays = this.groupWorkdays(timecard, policy);
+    const outputWeeks = new Set(
+      workdays.filter((d) => d.worked.some((i) => i.paidByOutput)).map((d) => d.workweekKey),
+    );
 
-    for (const day of this.groupWorkdays(timecard, policy)) {
+    for (const day of workdays) {
       const note = (ruleId: string, explanation: string): void => {
         auditEntries.push({
           ruleId,
@@ -135,8 +140,8 @@ export class ShiftPremiumCalculator {
       }
 
       const secondIds = new Set(day.facts?.secondReportEntryIds ?? []);
-      this.splitShift(day, timecard, policy, secondIds, at, items, note);
-      this.reportingTime(day, policy, secondIds, regularRate, at, items, note);
+      this.splitShift(day, timecard, policy, secondIds, outputMinorByDate, at, items, note);
+      this.reportingTime(day, policy, secondIds, regularRate, outputWeeks.has(day.workweekKey), at, items, note);
     }
     return { items, auditEntries };
   }
@@ -237,6 +242,7 @@ export class ShiftPremiumCalculator {
     timecard: Timecard,
     policy: PolicyConfig,
     secondReportIds: ReadonlySet<string>,
+    outputMinorByDate: ReadonlyMap<string, number>,
     at: Pick<ShiftPremiumItem, 'workweekKey' | 'localDate' | 'isCarryIn'>,
     items: ShiftPremiumItem[],
     note: (ruleId: string, explanation: string) => void,
@@ -268,7 +274,10 @@ export class ShiftPremiumCalculator {
       return;
     }
     let floor = new Decimal(premiumHour);
-    let paid = new Decimal(0);
+    // Piece-rate and commission pay stands in for the hourly wages of hours paid by output.
+    let paid = new Decimal(
+      day.worked.some((i) => i.paidByOutput) ? (outputMinorByDate.get(day.date) ?? 0) : 0,
+    );
     for (const interval of day.worked) {
       const rate = interval.hourlyRateMinor ?? timecard.hourlyRate.minorUnits;
       paid = paid.add(new Decimal(rate).mul(interval.durationMinutes()).div(60));
@@ -299,6 +308,7 @@ export class ShiftPremiumCalculator {
     policy: PolicyConfig,
     secondReportIds: ReadonlySet<string>,
     regularRate: Decimal,
+    hasOutputPay: boolean,
     at: Pick<ShiftPremiumItem, 'workweekKey' | 'localDate' | 'isCarryIn'>,
     items: ShiftPremiumItem[],
     note: (ruleId: string, explanation: string) => void,
@@ -311,10 +321,11 @@ export class ShiftPremiumCalculator {
       return;
     }
     const minimumWage = policy.jurisdiction.minimumWage;
-    const rate = Decimal.max(
-      regularRate,
-      (minimumWage && minimumWageOn(minimumWage, day.date)) ?? 0,
-    );
+    // With hours paid by output, regularRate is only the hourly part: the rest of the regular rate
+    // follows as EARNINGS_PREMIUM_TRUE_UP, so raising it to minimum wage here would pay twice.
+    const rate = hasOutputPay
+      ? regularRate
+      : Decimal.max(regularRate, (minimumWage && minimumWageOn(minimumWage, day.date)) ?? 0);
     const owe = (minutes: number, reason: string): void => {
       if (minutes <= 0) return;
       items.push({

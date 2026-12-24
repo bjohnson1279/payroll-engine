@@ -5,6 +5,7 @@ import {
   type NondiscretionaryBonus,
   type WorkweekHours,
 } from '../value-objects/Bonus.js';
+import { validateAdditionalEarning, type AdditionalEarning } from '../value-objects/AdditionalEarning.js';
 import type { Money } from '../value-objects/Money.js';
 import { validateWorkdayFacts, type WorkdayFacts } from '../value-objects/WorkdayFacts.js';
 import type { WorkInterval } from '../value-objects/WorkInterval.js';
@@ -34,6 +35,8 @@ export interface TimecardProps {
   readonly priorWorkweeks?: readonly WorkweekHours[];
   /** Break, schedule and reporting facts per workday, for break and shift premiums. */
   readonly workdays?: readonly WorkdayFacts[];
+  /** Shift differentials, commissions, piece rates, service charges and tips. */
+  readonly additionalEarnings?: readonly AdditionalEarning[];
 }
 
 export const DEFAULT_MAX_INTERVAL_MINUTES = 1440;
@@ -47,6 +50,7 @@ export class Timecard {
   public readonly bonuses: readonly NondiscretionaryBonus[];
   public readonly priorWorkweeks: readonly WorkweekHours[];
   public readonly workdays: readonly WorkdayFacts[];
+  public readonly additionalEarnings: readonly AdditionalEarning[];
 
   private constructor(props: TimecardProps) {
     this.id = props.id;
@@ -57,6 +61,7 @@ export class Timecard {
     this.bonuses = props.bonuses ?? [];
     this.priorWorkweeks = props.priorWorkweeks ?? [];
     this.workdays = props.workdays ?? [];
+    this.additionalEarnings = props.additionalEarnings ?? [];
   }
 
   static create(props: TimecardProps): Timecard {
@@ -108,6 +113,22 @@ export class Timecard {
       }
       bonusIds.add(bonus.id);
     }
+    const workedIds = new Set(props.intervals.filter((i) => i.kind === 'WORKED').map((i) => i.id));
+    const earningIds = new Set<string>();
+    for (const earning of props.additionalEarnings ?? []) {
+      validateAdditionalEarning(earning);
+      if (earningIds.has(earning.id)) {
+        throw new DomainValidationError(`Duplicate additional earning id in timecard: "${earning.id}"`);
+      }
+      earningIds.add(earning.id);
+      for (const entryId of earning.entryIds ?? []) {
+        if (!workedIds.has(entryId)) {
+          throw new DomainValidationError(
+            `Additional earning "${earning.id}" names "${entryId}", which is not a worked entry`,
+          );
+        }
+      }
+    }
     const priorKeys = new Set<string>();
     for (const week of props.priorWorkweeks ?? []) {
       validateWorkweekHours(week, 'priorWorkweeks');
@@ -150,6 +171,9 @@ export class Timecard {
       ...props,
       intervals: Object.freeze(sorted),
       bonuses: Object.freeze([...(props.bonuses ?? [])].sort((a, b) => a.id.localeCompare(b.id))),
+      additionalEarnings: Object.freeze(
+        [...(props.additionalEarnings ?? [])].sort((a, b) => a.id.localeCompare(b.id)),
+      ),
       priorWorkweeks: Object.freeze(
         [...(props.priorWorkweeks ?? [])].sort((a, b) => a.workweekKey.localeCompare(b.workweekKey)),
       ),

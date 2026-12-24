@@ -18,6 +18,7 @@ export const US_FLSA_JURISDICTION: JurisdictionPolicy = {
   weeklyOvertimeThresholdMinutes: 2400, // 40h
   weeklyOvertimeMultiplier: '1.5',
   weeklyOvertimeRuleId: 'FLSA_WEEKLY_OT_40H',
+  tipCredit: { ruleId: 'FLSA_TIP_CREDIT', maximumHourlyMinor: 512 },
   minimumWage: {
     ruleId: 'FLSA_MINIMUM_WAGE',
     schedule: [{ effectiveDate: '2009-07-24', hourlyMinor: 725 }],
@@ -160,6 +161,7 @@ export const US_CO_JURISDICTION: JurisdictionPolicy = {
   weeklyOvertimeThresholdMinutes: 2400, // 40h
   weeklyOvertimeMultiplier: '1.5',
   weeklyOvertimeRuleId: 'CO_WEEKLY_OT_40H',
+  tipCredit: { ruleId: 'CO_TIP_CREDIT', maximumHourlyMinor: 302 },
   consecutiveHoursRule: {
     // COMPS Order Rule 4.1.1: OT over 12 consecutive hours regardless of workday boundaries,
     // excluding duty-free meal periods (illustratively bridged up to 60 minutes).
@@ -190,6 +192,7 @@ export const PR_JURISDICTION: JurisdictionPolicy = {
   weeklyOvertimeThresholdMinutes: 2400, // 40h
   weeklyOvertimeMultiplier: '1.5',
   weeklyOvertimeRuleId: 'PR_WEEKLY_OT_40H',
+  tipCredit: { ruleId: 'PR_TIP_CREDIT', maximumHourlyMinor: 837 },
   minimumWage: {
     ruleId: 'PR_MINIMUM_WAGE',
     schedule: [{ effectiveDate: '2024-07-01', hourlyMinor: 1050 }],
@@ -298,6 +301,7 @@ export function applyJurisdictionOverrides(
       overrides.flatSumBonusOvertime === null
         ? undefined
         : (overrides.flatSumBonusOvertime ?? base.flatSumBonusOvertime),
+    tipCredit: overrides.tipCredit === null ? undefined : (overrides.tipCredit ?? base.tipCredit),
     shiftPremiums: applyShiftPremiumOverrides(base.shiftPremiums, overrides.shiftPremiums),
     alternativeWorkweek:
       overrides.alternativeWorkweek === null

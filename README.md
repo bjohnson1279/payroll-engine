@@ -20,7 +20,7 @@ Deterministic, auditable hourly payroll and overtime calculation engine built wi
 - **`src/domain/`** — Pure domain layer (zero HTTP, Fastify, Zod, or database imports):
   - Value Objects: `Money`, `WorkInterval`, `PolicyConfig` (`PolicyRuleSet`), `AuditEntry`
   - Entities: `Timecard`, `PayStatement`, `PayLedger`, `PayStatementDiff`
-  - Services: `WorkdaySegmenter`, `OvertimeClassifier`, `HolidayCreditResolver`, `ShiftPremiumCalculator`, `BonusOvertimeCalculator`, `PayrollEngine`
+  - Services: `WorkdaySegmenter`, `OvertimeClassifier`, `HolidayCreditResolver`, `ShiftPremiumCalculator`, `AdditionalEarningsCalculator`, `BonusOvertimeCalculator`, `PayrollEngine`
   - Jurisdiction Presets: `US-FLSA`, `US-CA`, `US-NV`, `US-AK`, `US-CO`, `PR`, plus 4/10 alternative workweek and employer coverage overrides
 - **`src/application/`** — Use-case orchestration (`CalculatePayrunUseCase`) and Zod input/output schemas (`schemas.ts`)
 - **`src/infrastructure/`** — JSON `FixtureLoader`, CLI runner (`cli.ts`), and stateless Fastify HTTP API (`http/`) with OpenAPI 3.1/Swagger UI and RFC 7807 error handling
@@ -129,6 +129,28 @@ A bonus figured as a percentage of total earnings gives `percentOfEarnings` inst
 With `holiday.creditMode: "OFFSET_WEEKLY_OT"`, worked-holiday premium a week left unused is credited against that week's bonus true-up (a `HOLIDAY_CREDIT_OFFSET` line with rule `FLSA_7H2_HOLIDAY_CREDIT_VS_BONUS_OVERTIME`).
 
 Store every statement's `workweekHours`, and replace stored weeks with its `revisedPriorWorkweeks`: a true-up adds to a prior week's earnings and a credit uses up its holiday premium, so the next bonus starts from the right figures.
+
+#### Shift differentials, commissions, piece rates and tips
+
+Pass other pay in `additionalEarnings`. It is paid on its own line, and the overtime it adds to the regular rate is paid as one `EARNINGS_OVERTIME_TRUE_UP` line per workweek and overtime multiplier:
+
+```json
+{
+  "additionalEarnings": [
+    { "id": "night", "type": "SHIFT_DIFFERENTIAL", "hourlyMinor": 200, "entryIds": ["mon", "tue"] },
+    { "id": "weekend", "type": "SHIFT_DIFFERENTIAL", "amountMinor": 1500, "earnedOn": "2026-07-11" },
+    { "id": "wk28", "type": "COMMISSION", "amountMinor": 10000, "earnedOn": "2026-07-10" },
+    { "id": "june", "type": "COMMISSION", "amountMinor": 40000, "paidOn": "2026-07-10", "earnedWorkweekKeys": ["2026-06-22", "2026-06-29"] },
+    { "id": "tips", "type": "TIPS", "amountMinor": 8000, "earnedOn": "2026-07-10" }
+  ]
+}
+```
+
+- **Types:** `SHIFT_DIFFERENTIAL`, `COMMISSION`, `PIECE_RATE`, `SERVICE_CHARGE` (a mandatory charge passed on to the employee), `TIPS` (paid through payroll) and `CASH_TIPS` (kept by the employee, reported only). **Tips never raise overtime.**
+- **Hours paid only by piece or commission:** mark the entry `"paidByOutput": true` and give it no rate. The workweek's piece, commission and service-charge pay must cover minimum wage for those hours, or the pay run is rejected.
+- **Tip credit:** give the cash wage as the rate and `"tipCreditMinor"` on the entry. Overtime is then figured on the full minimum wage. Rejected in `US-CA`, `US-NV` and `US-AK`, which allow no tip credit, and when the week's tips do not cover it.
+- **Workweek split over two pay periods:** repeat the earlier period's earnings with their original `earnedOn` (up to 7 days before `payPeriod.startDate`), next to `priorPeriodEntries`. They are counted but not paid again.
+- **Paid later or over several weeks:** use `paidOn` and `earnedWorkweekKeys`, with earlier weeks in `priorWorkweeks`, as for a bonus.
 
 #### California break and shift premiums
 

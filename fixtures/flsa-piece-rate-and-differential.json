@@ -1,0 +1,36 @@
+{
+  "name": "flsa-piece-rate-and-differential",
+  "description": "US-FLSA: 40h at $20.00 with a $2.00 night differential on 20h, then 10h paid by piece rate; overtime on the blended regular rate",
+  "input": {
+    "timecardId": "tc-fixture-flsa-piece-1",
+    "employeeId": "emp-fixture-flsa-2",
+    "payPeriod": { "startDate": "2026-07-06", "endDate": "2026-07-12" },
+    "timezone": "America/New_York",
+    "baseRateMinor": 2000,
+    "jurisdictionCode": "US-FLSA",
+    "entries": [
+      { "id": "mon", "startUtc": "2026-07-06T13:00:00Z", "endUtc": "2026-07-06T23:00:00Z", "kind": "WORKED" },
+      { "id": "tue", "startUtc": "2026-07-07T13:00:00Z", "endUtc": "2026-07-07T23:00:00Z", "kind": "WORKED" },
+      { "id": "wed", "startUtc": "2026-07-08T13:00:00Z", "endUtc": "2026-07-08T23:00:00Z", "kind": "WORKED" },
+      { "id": "thu", "startUtc": "2026-07-09T13:00:00Z", "endUtc": "2026-07-09T23:00:00Z", "kind": "WORKED" },
+      { "id": "fri", "startUtc": "2026-07-10T13:00:00Z", "endUtc": "2026-07-10T23:00:00Z", "kind": "WORKED", "paidByOutput": true }
+    ],
+    "additionalEarnings": [
+      { "id": "night", "type": "SHIFT_DIFFERENTIAL", "hourlyMinor": 200, "entryIds": ["mon", "tue"] },
+      { "id": "pieces", "type": "PIECE_RATE", "amountMinor": 26000, "earnedOn": "2026-07-10" }
+    ]
+  },
+  "expected": {
+    "grossPayMinor": 121000,
+    "totalWorkedMinutes": 3000,
+    "totalUnworkedHolidayMinutes": 0,
+    "totalsByCategory": {
+      "REGULAR": { "minutes": 2400, "amountMinor": 80000 },
+      "OVERTIME_WEEKLY": { "minutes": 600, "amountMinor": 8000 },
+      "SHIFT_DIFFERENTIAL": { "minutes": 1200, "amountMinor": 4000 },
+      "PIECE_RATE": { "minutes": 0, "amountMinor": 26000 },
+      "EARNINGS_OVERTIME_TRUE_UP": { "minutes": 600, "amountMinor": 3000 }
+    },
+    "requiredRuleIds": ["FLSA_778_207_SHIFT_DIFFERENTIAL", "FLSA_778_111_PIECE_RATE", "WEIGHTED_AVERAGE_REGULAR_RATE"]
+  }
+}

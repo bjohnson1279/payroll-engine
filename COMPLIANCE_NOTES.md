@@ -20,7 +20,26 @@
      - **Holiday premium credit (§7(h)(2), §778.202(c), §778.219):** under `OFFSET_WEEKLY_OT` with a creditable (`>= 1.5x`) premium, worked-holiday premium a week left unused after offsetting its own overtime is credited against the bonus true-up on that week's creditable overtime hours (the categories the holiday policy allows, plus holiday hours whose premium absorbed overtime). The credit is capped at both the unused premium and the true-up on creditable hours, rounded down to the cent, and appears as a `HOLIDAY_CREDIT_OFFSET` line (rule `FLSA_7H2_HOLIDAY_CREDIT_VS_BONUS_OVERTIME`). Credit stays within the workweek, matching the existing holiday credit. California *Alvarado* true-ups are not credited (an audit entry says so); holiday credit applies only to overtime figured by the FLSA method.
      - Each statement's `workweekHours` now also carries `totalEarningsMinor`, `unusedHolidayCreditMinor` and per-multiplier `creditableMinutes` (the last two only under `OFFSET_WEEKLY_OT`). `revisedPriorWorkweeks` returns the prior weeks the run changed; the caller stores them in place of the old records so one week's holiday credit is never used twice.
      - Not modeled: discretionary bonuses and gifts (excluded from the regular rate, so not passed in); crediting holiday premium from one workweek against bonus overtime in another; percentage bonuses figured on straight-time earnings only (pass these as `PRODUCTION` with an amount, which trues them up).
-   - Does **not** automatically model piece-rate work, tip credits, or fluctuating workweek arrangements unless extended.
+   - **Shift differentials, commissions, piece rates, service charges and tips** (`additionalEarnings`, sources checked 2026-12-24):
+
+     | Pay | In the regular rate? | Source |
+     | --- | --- | --- |
+     | Shift differential | Yes | [29 CFR 778.207](https://www.law.cornell.edu/cfr/text/29/778.207) |
+     | Commission, weekly or deferred | Yes | [29 CFR 778.117-.120](https://www.ecfr.gov/current/title-29/subtitle-B/chapter-V/subchapter-B/part-778) |
+     | Piece rate | Yes | [29 CFR 778.111](https://www.law.cornell.edu/cfr/text/29/778.111) |
+     | Mandatory service charge | Yes: it is not a tip, so it counts like other wages | [29 CFR 531.55](https://www.law.cornell.edu/cfr/text/29/531.55) |
+     | Tips | No, customers pay them | [29 CFR 531.60](https://www.law.cornell.edu/cfr/text/29/531.60), [CA DLSE](https://dir.ca.gov/dlse/faq_tipsandgratuities.htm) |
+     | Tip credit taken by the employer | Yes, although it is not paid | [29 CFR 531.60](https://www.law.cornell.edu/cfr/text/29/531.60) |
+
+     - The extra overtime is the week's earnings / all hours worked x (multiplier - 1) per overtime hour. [Colorado](https://www.law.cornell.edu/regulations/colorado/7-CCR-1103-1-1) (Rule 1.8) and [Alaska](https://regulations.justia.com/states/alaska/title-8/part-1/chapter-15/article-2/section-8-aac-15-100) (8 AAC 15.100) follow the same approach. Nevada and Puerto Rico rules on this were not separately confirmed; the federal method is used.
+     - **Tip credit maximum:** $5.12 federal, $3.02 Colorado, $8.37 Puerto Rico; none in California, Nevada or Alaska ([US DOL](https://dol.gov/agencies/whd/state/minimum-wage/tipped), revised 2026-11-05). Replace it with the `tipCredit` override, e.g. for a Colorado city with its own rule. Whether the employee qualifies as tipped, and tip pooling, are not checked.
+     - Tips must cover the credit, and output pay must cover minimum wage, in each workweek as given. For a workweek that continues into the next pay period, only the days given so far are compared.
+     - A workweek split over two pay periods is settled for the whole week: overtime already paid on the earlier earnings is deducted, and never clawed back if later hours lower the rate.
+     - `paidByOutput` hours are assumed to be covered by the output pay, including overtime hours at straight time. A holiday premium on them is rejected, because they have no hourly rate.
+     - Nevada's daily overtime gate compares the base hourly rate only, so additional earnings never switch daily overtime off.
+     - Weekend or holiday pay at 1.5x or more may be excludable under FLSA section 7(e)(6); do not enter it as a differential.
+     - Not modeled: percentage differentials (convert to an hourly amount), the section 7(i) retail commission exemption and its state versions, the section 7(g) piece-rate alternative, and hourly guarantees against piece earnings (778.111(b)).
+   - Does **not** model fluctuating workweek arrangements.
    - Supports configurable `StateLocalOverrideHooks` and `EmployerCoverageOverride` for layering state, municipal, or CBA rules on top of the federal baseline.
 
 2. **California (`US-CA`)**
@@ -30,6 +49,9 @@
      - **Unscheduled workday tier rules:** Supports both count-based (`scheduledWorkdaysPerWeek: 4`) and explicit weekday schedules (`scheduledDaysOfWeek: [1, 2, 3, 4]`), applying `unscheduledDayTiers` (1.5x for the first 8h via `CA_ALT_WORKWEEK_UNSCHEDULED_DAY_OT_8H` and 2.0x after 8h via `CA_ALT_WORKWEEK_UNSCHEDULED_DAY_DT_OVER_8H`) without pyramiding into weekly OT.
      - Actual California alternative workweek schedules require formal secret-ballot employee elections and DLSE filing under applicable IWC Wage Orders.
    - **Flat-sum bonuses** (`bonusType: 'FLAT_SUM'`) follow *Alvarado v. Dart Container* (Cal. 2018), rule `CA_ALVARADO_FLAT_SUM_BONUS`: the bonus is divided by non-overtime hours only and paid at the full overtime multiplier (1.5x or 2.0x) on overtime hours. Production bonuses use the FLSA method. If a week has no non-overtime hours, the FLSA method is used and the audit entry says so. For a multi-week flat-sum bonus allocated `EQUAL_PER_HOUR`, the split between weeks is by all worked hours. Disable with the `flatSumBonusOvertime: null` override.
+   - **Additional earnings:** a flat amount per shift is priced like a flat-sum bonus, because [*Alvarado*](https://scocal.stanford.edu/opinion/alvarado-v-dart-container-corp-california-34567) concerned a fixed $15 per weekend shift. Hourly differentials, commissions and piece rates divide by all hours worked; *Alvarado* (footnote 5) left those open, and [DLSE](https://dir.ca.gov/dlse/FAQ_overtime.htm) allows total earnings / total hours for piece and commission pay. They also raise meal, rest and reporting-time pay (`EARNINGS_PREMIUM_TRUE_UP`); that extends *Ferra* and should be confirmed with counsel.
+     - **Piece-rate rest and nonproductive time is not checked.** [Labor Code 226.2](https://california.public.law/codes/labor_code_section_226.2) requires separate hourly pay for it: enter that time as its own hourly entries, with rest periods at no less than the week's average hourly rate.
+     - The engine compares output pay with minimum wage over the workweek. California may require it for each hour worked, so review low piece or commission weeks.
    - **Break and shift premiums** (`shiftPremiums`, sources checked 2026-12-23). Each is its own pay line. None are hours worked, so they do not change overtime or `totalEarningsMinor`. A shift belongs to the date it began, including one that runs past midnight; an entry starting on the next date joins it when the gap is 60 minutes or less.
 
      | Premium | When it is owed | Amount | Source |
@@ -89,7 +111,7 @@
 
    - If Nevada's minimum wage changes, update both `minimumWage` and `dailyWageThreshold.minWageHourlyMinor` in the preset.
    - Any worked hour paid below the floor (base rate or shift-specific rate) rejects the payrun with a `DomainValidationError` (`422` over HTTP). The check is per hour, not averaged across the workweek, which is the stricter state-law standard; FLSA alone allows workweek averaging.
-   - City and county ordinances (e.g. Denver, San Francisco, Los Angeles) are not built in: supply them with `policyOverrides.minimumWage`, which replaces the preset schedule. `minimumWage: null` disables the check (e.g. for tipped employees, since tip credits are not modeled).
+   - City and county ordinances (e.g. Denver, San Francisco, Los Angeles) are not built in: supply them with `policyOverrides.minimumWage`, which replaces the preset schedule. `minimumWage: null` disables the check.
 
 8. **Input Safeguards**
    - Intervals of any kind (`WORKED`, `PTO`, `UNWORKED_HOLIDAY`) may not overlap, so the same minutes are never paid twice. Back-to-back intervals are allowed.

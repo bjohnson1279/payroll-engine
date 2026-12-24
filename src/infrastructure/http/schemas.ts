@@ -23,6 +23,13 @@ export const PayCategorySchema = z.enum([
   'SPLIT_SHIFT_PREMIUM',
   'REPORTING_TIME_PAY',
   'BONUS_PREMIUM_TRUE_UP',
+  'SHIFT_DIFFERENTIAL',
+  'COMMISSION',
+  'PIECE_RATE',
+  'SERVICE_CHARGE',
+  'TIPS',
+  'EARNINGS_OVERTIME_TRUE_UP',
+  'EARNINGS_PREMIUM_TRUE_UP',
 ]);
 
 export const RoundingModeSchema = z.enum(['HALF_EVEN', 'HALF_UP']);
@@ -49,6 +56,43 @@ export const TimeEntrySchema = z.object({
   kind: WorkIntervalKindSchema,
   rateCode: z.string().min(1).optional(),
   rateMinor: z.number().int().nonnegative().optional(),
+  paidByOutput: z
+    .boolean()
+    .optional()
+    .describe(
+      'These hours are paid by piece rate or commission, not by the hour. Give the pay in additionalEarnings; it must cover minimum wage for them over the workweek.',
+    ),
+  tipCreditMinor: z
+    .number()
+    .int()
+    .nonnegative()
+    .optional()
+    .describe('Tip credit per hour taken toward minimum wage. The rate is then the cash wage, and the week\'s tips must cover the credit.'),
+});
+
+export const AdditionalEarningSchema = z.object({
+  id: z.string().min(1),
+  type: z
+    .enum(['SHIFT_DIFFERENTIAL', 'COMMISSION', 'PIECE_RATE', 'SERVICE_CHARGE', 'TIPS', 'CASH_TIPS'])
+    .describe(
+      'All but tips raise the regular rate and so overtime. TIPS are paid out through payroll; CASH_TIPS were kept by the employee and are only reported. SERVICE_CHARGE is a mandatory charge passed on to the employee, which is wages.',
+    ),
+  amountMinor: z.number().int().positive().optional().describe('Amount. Give it with earnedOn, or with paidOn and earnedWorkweekKeys.'),
+  earnedOn: z
+    .string()
+    .regex(ISO_DATE_REGEX, 'Must be YYYY-MM-DD')
+    .optional()
+    .describe('Date earned, or any date in the workweek it was earned in. A date in the 7 days before payPeriod.startDate is counted in a shared workweek but not paid again.'),
+  paidOn: z.string().regex(ISO_DATE_REGEX, 'Must be YYYY-MM-DD').optional().describe('With earnedWorkweekKeys: date paid, in payPeriod.'),
+  earnedWorkweekKeys: z
+    .array(z.string().regex(ISO_DATE_REGEX, 'Must be YYYY-MM-DD'))
+    .min(1)
+    .optional()
+    .describe('Workweeks a deferred or multi-week amount was earned over (29 CFR 778.119-.120). Supply earlier weeks in priorWorkweeks.'),
+  allocation: z.enum(['EQUAL_PER_WEEK', 'EQUAL_PER_HOUR']).optional().describe('With earnedWorkweekKeys. Default EQUAL_PER_WEEK.'),
+  hourlyMinor: z.number().int().positive().optional().describe('SHIFT_DIFFERENTIAL only: extra pay per hour on entryIds.'),
+  entryIds: z.array(z.string().min(1)).min(1).optional().describe('Worked entries hourlyMinor applies to.'),
+  description: z.string().optional(),
 });
 
 export const BonusSchema = z.object({
@@ -129,6 +173,12 @@ export const WorkweekHoursSchema = z.object({
 
 export const FlatSumBonusOvertimeSchema = z.object({
   method: z.literal('NON_OVERTIME_HOURS_FULL_MULTIPLIER'),
+  ruleId: z.string().min(1),
+  description: z.string().optional(),
+});
+
+export const TipCreditRuleSchema = z.object({
+  maximumHourlyMinor: z.number().int().nonnegative(),
   ruleId: z.string().min(1),
   description: z.string().optional(),
 });
@@ -287,6 +337,9 @@ export const PolicyOverridesSchema = z.object({
   flatSumBonusOvertime: FlatSumBonusOvertimeSchema.nullable()
     .optional()
     .describe('Replace the flat-sum bonus overtime rule, or null to use the FLSA method.'),
+  tipCredit: TipCreditRuleSchema.nullable()
+    .optional()
+    .describe("Replace the tip credit rule (e.g. a city's own limit), or null to allow none."),
   shiftPremiums: z
     .object({
       mealPeriod: MealPeriodRuleSchema.nullable().optional(),
@@ -358,6 +411,12 @@ export const CalculatePayrunRequestSchema = z
       .optional()
       .describe(
         "Hours of earlier workweeks a bonus was earned in, for the overtime true-up. Pass back the workweekHours of the pay runs that covered those weeks (the latest run for a week split across two pay periods).",
+      ),
+    additionalEarnings: z
+      .array(AdditionalEarningSchema)
+      .optional()
+      .describe(
+        'Shift differentials, commissions, piece rates, service charges and tips. The overtime they add is paid as EARNINGS_OVERTIME_TRUE_UP lines.',
       ),
     workdays: z
       .array(WorkdaySchema)
@@ -566,6 +625,7 @@ export const RuleCatalogEntrySchema = z.object({
   minimumWage: MinimumWageRuleSchema.optional(),
   flatSumBonusOvertime: FlatSumBonusOvertimeSchema.optional(),
   shiftPremiums: ShiftPremiumRulesSchema.optional(),
+  tipCredit: TipCreditRuleSchema.optional(),
 });
 
 export const RulesResponseSchema = z.object({

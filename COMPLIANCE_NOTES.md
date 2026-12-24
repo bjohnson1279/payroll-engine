@@ -66,7 +66,7 @@
      - **Regular rate:** meal, rest and reporting-time pay use the workweek's regular rate. Under [*Ferra v. Loews*](https://www4.courts.ca.gov/opinions/archive/S259172.PDF) that includes nondiscretionary bonuses, so a bonus adds a `BONUS_PREMIUM_TRUE_UP` line (rule `CA_FERRA_BONUS_IN_PREMIUM_RATE`) for the premium hours of each week it was earned in, prior weeks included (`premiumPayMinutes`, `premiumPayMinor` in `workweekHours`).
      - **Engineering readings to confirm with counsel:** *Ferra* does not say how a flat-sum bonus is divided for a premium hour; the engine uses the same *Alvarado* divisor as overtime (the higher result). It extends *Ferra* to reporting time pay, and a percentage bonus raises premium pay by the same percentage. Overtime pay is not credited against a split shift premium, because *Aleman* does not address it. The DLSE sources say these payments are not hours worked; their exclusion from the federal regular rate was not separately confirmed.
      - Whether a gap was "established by the employer", whether a rest period was missed, the schedule, and second reports cannot be seen in time entries: supply them in `workdays`.
-     - Split-shift pay needs a minimum wage. With `minimumWage: null` it is not figured, and the audit trail says so. A higher city or county rate given as the `minimumWage` override is used.
+     - Split-shift pay needs a minimum wage. With `minimumWage: null` it is not figured, and the audit trail says so. The rate of the `localityCode` is used where it is higher; on a day worked in several places, the extra hour is at the highest of their rates.
    - Not modeled: industry-specific Wage Order exceptions (e.g. health care second-meal waivers, construction, motion picture meal timing), heat recovery periods, lactation breaks, and on-call reporting (*Ward v. Tilly's*), which must be entered as a report for work.
 
 3. **Nevada (`US-NV`)**
@@ -111,7 +111,67 @@
 
    - If Nevada's minimum wage changes, update both `minimumWage` and `dailyWageThreshold.minWageHourlyMinor` in the preset.
    - Any worked hour paid below the floor (base rate or shift-specific rate) rejects the payrun with a `DomainValidationError` (`422` over HTTP). The check is per hour, not averaged across the workweek, which is the stricter state-law standard; FLSA alone allows workweek averaging.
-   - City and county ordinances (e.g. Denver, San Francisco, Los Angeles) are not built in: supply them with `policyOverrides.minimumWage`, which replaces the preset schedule. `minimumWage: null` disables the check.
+   - `policyOverrides.minimumWage` replaces the preset schedule. `minimumWage: null` disables the check, local rates included.
+   - **City and county minimum wages** (`localityCode`, sources checked 2026-12-24). 40 California and 4 Colorado localities are built in. The higher of the state and local rate applies to each worked hour ([CA DLSE](https://www.dir.ca.gov/dlse/faq_minimumwage.htm)), and it also feeds split-shift and reporting-time pay, pay by output, and tip credit. The UC Berkeley inventory lists no local minimum wage in Alaska, Nevada or Puerto Rico, and localities in other states have no preset.
+
+     | Locality | Code | Before | Now | In effect from |
+     | --- | --- | --- | --- | --- |
+     | [Alameda](https://www.alamedaca.gov/Departments/Community-Development/Minimum-Wage) * | `US-CA-ALAMEDA` | $17.46 | $17.76 | July 1, 2026 |
+     | [Belmont](https://www.belmont.gov/our-city/frequently-asked-questions/mmwage) * | `US-CA-BELMONT` | $18.95 | $19.60 | January 1, 2027 |
+     | [Berkeley](https://berkeleyca.gov/doing-business/operating-berkeley/workforce-standards-and-enforcement) * | `US-CA-BERKELEY` | $19.18 | $19.61 | July 1, 2026 |
+     | [Burlingame](https://burlingame.org/307/Minimum-Wage-Information) * | `US-CA-BURLINGAME` | $17.86 | $18.47 | January 1, 2027 |
+     | [Cupertino](https://www.cupertino.org/our-city/city-news/cupertino-minimum-wage) * | `US-CA-CUPERTINO` | $18.70 | $19.25 | January 1, 2027 |
+     | [Daly City](https://www.dalycity.org/388/Minimum-Wage) | `US-CA-DALY-CITY` | $17.50 | $18.10 | January 1, 2027 |
+     | [East Palo Alto](https://www.ci.east-palo-alto.ca.us/econdev/page/local-minimum-wage) * | `US-CA-EAST-PALO-ALTO` | $17.90 | $18.50 | January 1, 2027 |
+     | [El Cerrito](https://www.elcerrito.gov/940/Minimum-Wage-Ordinance) | `US-CA-EL-CERRITO` | $18.82 | $19.36 | January 1, 2027 |
+     | [Emeryville](https://www.emeryville.org/Services/Business/Labor-Standards/Minimum-Wage-Ordinance) | `US-CA-EMERYVILLE` | $19.90 | $20.34 | July 1, 2026 |
+     | [Foster City](https://www.fostercity.org/citymanager/page/city-foster-city-minimum-wage-ordinance) | `US-CA-FOSTER-CITY` | $17.85 | $18.36 | January 1, 2027 |
+     | [Fremont](https://www.fremont.gov/business/minimum-wage) * | `US-CA-FREMONT` | $17.75 | $18.05 | July 1, 2026 |
+     | [Half Moon Bay](https://www.halfmoonbay.gov/659/Minimum-Wage) | `US-CA-HALF-MOON-BAY` | $17.91 | $18.52 | January 1, 2027 |
+     | [Hayward](https://www.hayward-ca.gov/local-minimum-wage), 1 to 25 employees | `US-CA-HAYWARD` | $16.90 | $17.40 | January 1, 2027 |
+     | [Hayward](https://www.hayward-ca.gov/local-minimum-wage), 26 or more employees | `US-CA-HAYWARD` | $17.79 | $18.39 | January 1, 2027 |
+     | [Los Altos](https://www.losaltosca.gov/511/Minimum-Wage) * | `US-CA-LOS-ALTOS` | $18.70 | $19.25 | January 1, 2027 |
+     | [City of Los Angeles](https://wagesla.lacity.org/) * | `US-CA-LOS-ANGELES` | $17.87 | $18.42 | July 1, 2026 |
+     | [Los Angeles County (unincorporated)](https://dcba.lacounty.gov/minimum-wage/) | `US-CA-LOS-ANGELES-COUNTY` | $17.81 | $18.47 | July 1, 2026 |
+     | [Malibu](https://www.malibucity.org/793/Minimum-Wage) | `US-CA-MALIBU` | $17.27 | $17.91 | July 1, 2026 |
+     | [Menlo Park](https://www.menlopark.gov/Government/Departments/City-Managers-Office/Economic-development/Local-minimum-wage-ordinance) | `US-CA-MENLO-PARK` | $17.55 | $18.05 | January 1, 2027 |
+     | [Milpitas](https://www.milpitas.gov/688/Minimum-Wage) * | `US-CA-MILPITAS` | $18.20 | $18.50 | July 1, 2026 |
+     | [Mountain View](https://econdev.mountainview.gov/resources/city-minimum-wage?locale=en) * | `US-CA-MOUNTAIN-VIEW` | $19.70 | $20.25 | January 1, 2027 |
+     | [Novato](https://www.novato.gov/business/novato-minimum-wage), 1 to 25 employees * | `US-CA-NOVATO` | $16.90 | $17.40 | January 1, 2027 |
+     | [Novato](https://www.novato.gov/business/novato-minimum-wage), 26 to 99 employees * | `US-CA-NOVATO` | $17.46 | $17.97 | January 1, 2027 |
+     | [Novato](https://www.novato.gov/business/novato-minimum-wage), 100 or more employees * | `US-CA-NOVATO` | $17.73 | $18.25 | January 1, 2027 |
+     | [Oakland](https://www.oaklandca.gov/Government/Departments/Workplace-Employment-Standards/Download-Minimum-Wage-and-Hotel-Wage-Posters) | `US-CA-OAKLAND` | $17.34 | $17.85 | January 1, 2027 |
+     | [Palo Alto](https://www.paloalto.gov/Business/Minimum-Wage) | `US-CA-PALO-ALTO` | $18.70 | $19.25 | January 1, 2027 |
+     | [Pasadena](https://www.cityofpasadena.net/planning/code-compliance/minimum-wage-ordinance/) * | `US-CA-PASADENA` | $18.04 | $18.57 | July 1, 2026 |
+     | [Petaluma](https://cityofpetaluma.org/minimum-wage/) * | `US-CA-PETALUMA` | $18.31 | $18.93 | January 1, 2027 |
+     | [Redwood City](https://www.redwoodcity.org/departments/city-manager/city-manager-s-initiatives/local-minimum-wage) * | `US-CA-REDWOOD-CITY` | $18.65 | $19.30 | January 1, 2027 |
+     | [Richmond](https://www.ci.richmond.ca.us/2615/Minimum-Wage-Ordinance) | `US-CA-RICHMOND` | $19.18 | $19.61 | January 1, 2027 |
+     | [San Carlos](https://www.cityofsancarlos.org/business/minimum_wage.php) * | `US-CA-SAN-CARLOS` | $17.75 | $18.35 | January 1, 2027 |
+     | [City of San Diego](https://www.sandiego.gov/compliance/minimum-wage) * | `US-CA-SAN-DIEGO` | $17.75 | $18.35 | January 1, 2027 |
+     | [San Francisco](https://sf.gov/information/understanding-minimum-wage-ordinance) | `US-CA-SAN-FRANCISCO` | $19.18 | $19.61 | July 1, 2026 |
+     | [San Jose](https://www.sanjoseca.gov/your-government/departments-offices/public-works/labor-compliance/minimum-wage-ordinance) * | `US-CA-SAN-JOSE` | $18.45 | $19.00 | January 1, 2027 |
+     | [City of San Mateo](https://www.cityofsanmateo.org/3278/Minimum-Wage) | `US-CA-SAN-MATEO` | $18.60 | $19.25 | January 1, 2027 |
+     | [San Mateo County (unincorporated)](https://www.smcgov.org/ceo/minimum-wage-increase-unincorporated-areas) * | `US-CA-SAN-MATEO-COUNTY` | $17.95 | $18.58 | January 1, 2027 |
+     | [City of Santa Clara](https://www.santaclaraca.gov/our-city/government/governance/city-initiatives/minimum-wage-ordinance) * | `US-CA-SANTA-CLARA` | $18.70 | $19.25 | January 1, 2027 |
+     | [Santa Monica](https://www.santamonica.gov/minimum-wage) * | `US-CA-SANTA-MONICA` | $17.81 | $18.47 | July 1, 2026 |
+     | [Santa Rosa](https://www.srcity.org/3164/Minimum-Wage) | `US-CA-SANTA-ROSA` | $18.21 | $18.83 | January 1, 2027 |
+     | [City of Sonoma](https://www.sonomacity.org/wages/), 1 to 25 employees * | `US-CA-SONOMA` | $17.38 | $17.97 | January 1, 2027 |
+     | [City of Sonoma](https://www.sonomacity.org/wages/), 26 or more employees * | `US-CA-SONOMA` | $18.47 | $19.10 | January 1, 2027 |
+     | [South San Francisco](https://www.ssfca.gov/Departments/City-Manager/Local-Minimum-Wage) * | `US-CA-SOUTH-SAN-FRANCISCO` | $18.15 | $18.75 | January 1, 2027 |
+     | [Sunnyvale](https://www.sunnyvale.ca.gov/business-and-development/your-business-center/minimum-wage) * | `US-CA-SUNNYVALE` | $19.50 | $20.05 | January 1, 2027 |
+     | [West Hollywood](https://www.weho.org/business/operate-your-business/minimum-wage) * | `US-CA-WEST-HOLLYWOOD` | $20.25 | $20.94 | January 1, 2027 |
+     | [City of Boulder](https://bouldercolorado.gov/local-minimum-wage) | `US-CO-BOULDER` | $16.82 | $18.17 | January 1, 2027 |
+     | [Boulder County (unincorporated)](https://bouldercounty.gov/departments/commissioners/local-minimum-wage/) | `US-CO-BOULDER-COUNTY` | $16.82 | $17.43 | January 1, 2027 |
+     | [Denver](https://denvergov.org/Government/Agencies-Departments-Offices/Agencies-Departments-Offices-Directory/Auditors-Office/Denver-Labor/Citywide-Minimum-Wage/Minimum-Wage) * | `US-CO-DENVER` | $19.29 | $19.84 | January 1, 2027 |
+     | [Edgewater](https://www.edgewaterco.gov/doing-business/minimum-wage) * | `US-CO-EDGEWATER` | $18.17 | $19.84 | January 1, 2027 |
+
+     Unmarked rows had their newest rate read on the locality's own page. Rows marked * come from the [UC Berkeley Labor Center inventory](https://laborcenter.berkeley.edu/inventory-of-us-city-and-county-minimum-wage-ordinances/), cross-checked against [CalChamber](https://hrcalifornia.calchamber.com/articles/new-year-new-2027-minimum-wage-rates) (January rates), [its July 2026 list](https://hrcalifornia.calchamber.com/articles/california-local-minimum-wage-increases-for-july-1-2026) or, for Colorado, [EPI](https://www.epi.org/chart/2027-new-year-mw-table-2-minimum-wage-increases-tipped-minimum-wage-increases-and-type-of-increase-by-locality/). Rates before July 2026 for July cities are from [AALRR](https://www.aalrr.com/Labor-Employment-Law-Blog/numerous-local-minimum-wages-poised-to-increase-effective-july-1-2025).
+     - **Which hours count:** only those worked inside the locality. Most ordinances also need a minimum time there each week (2 hours in many California cities, 4 in Denver and Boulder County). The engine does not check this: leave the code off when it is not met. The "unincorporated" county rates do not apply inside cities, even where the mailing address names one.
+     - **Employer size** decides the rate in Hayward, Novato and Sonoma. Hayward and Sonoma count all employees, inside and outside the city; Novato's page does not say. `employerSize` is required there.
+     - **Edgewater:** $19.84 is Denver's 2027 rate, which caps Edgewater's own $19.99 step (Ordinance 2026-11, as reported by [Recording Law](https://www.recordinglaw.com/us-laws/minimum-wage/colorado-minimum-wage/)). Its tip credit is $4.67 in 2026 and $6.15 in 2027 ([EPI](https://www.epi.org/chart/2027-new-year-mw-table-2-minimum-wage-increases-tipped-minimum-wage-increases-and-type-of-increase-by-locality/); Ordinance 2026-19, as reported by [StateWageCalc](https://statewagecalc.com/guides/colorado/tipped-minimum-wage-tip-credit-rules/)). The city page read did not show the final 2027 figures, so confirm them with the city. The other three use the state's $3.02. Local tip credits cover food and beverage workers only, which is not checked.
+     - **Dates outside the loaded rates** still calculate, with the last known rate or the state rate, and add an `..._UNCONFIRMED` audit entry. July localities need new rates by 2027-07-01 and the rest by 2028-01-01.
+     - Using the local rate for split-shift and reporting-time pay is an engineering reading; confirm it with counsel.
+     - **Not modeled:** hotel, airport, amusement park and event center minimums (e.g. Los Angeles, Long Beach, Glendale, Oakland, San Diego, Santa Monica, West Hollywood), state fast food, health care and agricultural minimums, San Francisco's lower government-supported employee rate, Richmond's medical benefit credit, and youth or learner rates. Use `policyOverrides.minimumWage` without a `localityCode` for these.
 
 8. **Input Safeguards**
    - Intervals of any kind (`WORKED`, `PTO`, `UNWORKED_HOLIDAY`) may not overlap, so the same minutes are never paid twice. Back-to-back intervals are allowed.

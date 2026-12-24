@@ -109,6 +109,43 @@ export interface TipCreditRule {
   readonly description?: string;
 }
 
+export interface LocalMinimumWageTier {
+  /** Applies to employers with at least this many employees, up to the next tier. */
+  readonly minimumEmployees: number;
+  readonly schedule: readonly MinimumWageStep[];
+}
+
+/** A city's or county's general minimum wage, which applies to hours worked inside it. */
+export interface LocalMinimumWage {
+  /** e.g. "US-CA-SAN-FRANCISCO" */
+  readonly code: string;
+  readonly name: string;
+  readonly jurisdictionId: string;
+  readonly ruleId: string;
+  /** One tier, or several in ascending order where the rate depends on employer size. */
+  readonly tiers: readonly LocalMinimumWageTier[];
+  /** Maximum tip credit, only where it differs from the jurisdiction's. */
+  readonly tipCredit?: MinimumWageRule;
+  /** Last date before the locality's next scheduled adjustment. */
+  readonly ratesKnownThrough: string;
+  readonly source: string;
+}
+
+/** A locality's rules for one pay run, with the employer-size tier chosen. */
+export interface LocalWageRules {
+  readonly code: string;
+  readonly name: string;
+  readonly minimumWage: MinimumWageRule;
+  readonly tipCredit?: MinimumWageRule;
+  readonly ratesKnownThrough: string;
+}
+
+export interface LocalWageConfig {
+  /** Locality of entries that do not name their own. */
+  readonly defaultCode?: string;
+  readonly byCode: ReadonlyMap<string, LocalWageRules>;
+}
+
 export interface MealPeriodRule {
   /** Shortest off-duty gap between worked entries that counts as a meal period. Never rounded. */
   readonly minimumMealMinutes: number;
@@ -164,7 +201,10 @@ export interface StateLocalOverrideHooks {
   readonly consecutiveHoursRule?: ConsecutiveHoursRule | null;
   readonly alternativeWorkweek?: AlternativeWorkweekConfig | null;
   readonly employerCoverage?: EmployerCoverageOverride | null;
-  /** Replace the minimum wage (e.g., a higher city/county ordinance), or null to disable the check. */
+  /**
+   * Replace the jurisdiction's minimum wage, or null to disable the check. A locality's higher
+   * rate still applies over a replacement; null turns both off.
+   */
   readonly minimumWage?: MinimumWageRule | null;
   /** Replace the flat-sum bonus overtime rule, or null to use the FLSA method. */
   readonly flatSumBonusOvertime?: FlatSumBonusOvertimeRule | null;
@@ -234,6 +274,7 @@ export interface HolidayPolicyConfig {
 
 export interface PolicyConfig {
   readonly jurisdiction: JurisdictionPolicy;
+  readonly localWages?: LocalWageConfig;
   readonly workweek: WorkweekConfig;
   readonly holiday: HolidayPolicyConfig;
   readonly roundingMode: RoundingMode;

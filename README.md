@@ -12,7 +12,7 @@ Deterministic, auditable hourly payroll and overtime calculation engine built wi
 - **Holiday Policies:**
   - Unworked holiday pay (`UNWORKED_HOLIDAY`) is excluded from overtime hour thresholds and regular-rate OT base by default (configurable).
   - Worked holiday premiums support explicit `NON_PYRAMIDING`, `OFFSET_WEEKLY_OT` (FLSA §7(e)(6)/§7(h) style negative `HOLIDAY_CREDIT_OFFSET` line capped at weekly OT premium owed), and `STACK` modes.
-- **Input Safeguards:** Worked hours below the jurisdiction minimum wage, overlapping worked/PTO/holiday intervals, and single intervals over 24h (configurable via `maxIntervalMinutes`) are rejected with `422` instead of being paid.
+- **Input Safeguards:** Worked hours below the jurisdiction or local minimum wage, overlapping worked/PTO/holiday intervals, and single intervals over 24h (configurable via `maxIntervalMinutes`) are rejected with `422` instead of being paid.
 - **Determinism & Auditability:** Recalculating the same inputs (regardless of entry ordering) produces byte-for-byte identical `PayStatement`s, and every pay line links to an `AuditEntry` explaining the rule, hours, multiplier, and credit/rounding decision.
 
 ## Architecture
@@ -151,6 +151,27 @@ Pass other pay in `additionalEarnings`. It is paid on its own line, and the over
 - **Tip credit:** give the cash wage as the rate and `"tipCreditMinor"` on the entry. Overtime is then figured on the full minimum wage. Rejected in `US-CA`, `US-NV` and `US-AK`, which allow no tip credit, and when the week's tips do not cover it.
 - **Workweek split over two pay periods:** repeat the earlier period's earnings with their original `earnedOn` (up to 7 days before `payPeriod.startDate`), next to `priorPeriodEntries`. They are counted but not paid again.
 - **Paid later or over several weeks:** use `paidOn` and `earnedWorkweekKeys`, with earlier weeks in `priorWorkweeks`, as for a bonus.
+
+#### City and county minimum wages
+
+Name the place with `localityCode`, and the higher of its rate and the state's applies. 40 California and 4 Colorado localities are built in; `GET /rules` lists their codes and rates.
+
+```json
+{
+  "jurisdictionCode": "US-CA",
+  "localityCode": "US-CA-SAN-FRANCISCO",
+  "entries": [
+    { "id": "mon", "startUtc": "2027-01-04T17:00:00Z", "endUtc": "2027-01-04T21:00:00Z", "kind": "WORKED" },
+    { "id": "tue", "startUtc": "2027-01-05T17:00:00Z", "endUtc": "2027-01-05T21:00:00Z", "kind": "WORKED", "localityCode": "US-CA-OAKLAND" },
+    { "id": "wed", "startUtc": "2027-01-06T17:00:00Z", "endUtc": "2027-01-06T21:00:00Z", "kind": "WORKED", "localityCode": null }
+  ]
+}
+```
+
+- An entry's own `localityCode` wins over the pay run's; `null` means no local rate applies. **Without a code, only the state rate is checked.**
+- Hayward, Novato and Sonoma set rates by employer size, so they also need `employerSize`.
+- The audit trail warns when work falls on a date the loaded rates do not cover, such as July 2027 in cities that adjust every July.
+- For a place or industry rate that is not listed, use `policyOverrides.minimumWage`.
 
 #### California break and shift premiums
 

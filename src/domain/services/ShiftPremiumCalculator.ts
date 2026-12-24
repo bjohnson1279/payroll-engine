@@ -6,7 +6,7 @@ import type { AuditEntry } from '../value-objects/AuditEntry.js';
 import type { MealPeriodRule, PolicyConfig } from '../value-objects/PolicyConfig.js';
 import type { MealPeriodNumber, WorkdayFacts } from '../value-objects/WorkdayFacts.js';
 import type { WorkInterval } from '../value-objects/WorkInterval.js';
-import { minimumWageOn } from './minimumWage.js';
+import { applicableMinimumWage } from './minimumWage.js';
 import { resolveWorkweekKey } from './WorkdaySegmenter.js';
 
 /**
@@ -267,9 +267,8 @@ export class ShiftPremiumCalculator {
       return;
     }
 
-    const minimumWage = policy.jurisdiction.minimumWage;
-    const premiumHour = minimumWage && minimumWageOn(minimumWage, day.date);
-    if (!minimumWage || premiumHour === undefined) {
+    const premiumHour = this.dayMinimumWage(day, policy);
+    if (premiumHour === undefined) {
       note(rule.ruleId, `Split shift on ${day.date}, but no minimum wage is configured, so the premium could not be figured. Check it by hand.`);
       return;
     }
@@ -282,7 +281,7 @@ export class ShiftPremiumCalculator {
       const rate = interval.hourlyRateMinor ?? timecard.hourlyRate.minorUnits;
       paid = paid.add(new Decimal(rate).mul(interval.durationMinutes()).div(60));
       for (const segment of interval.splitByLocalCalendarDay(policy.workweek.timezone)) {
-        const minimum = minimumWageOn(minimumWage, segment.localDate) ?? premiumHour;
+        const minimum = applicableMinimumWage(policy, interval, segment.localDate)?.hourlyMinor ?? premiumHour;
         floor = floor.add(new Decimal(minimum).mul(segment.durationMinutes).div(60));
       }
     }
@@ -303,6 +302,15 @@ export class ShiftPremiumCalculator {
     });
   }
 
+  /** The highest minimum wage among the places worked that day, or the pay run's own if none was. */
+  private dayMinimumWage(day: Workday, policy: PolicyConfig): number | undefined {
+    const places = day.worked.length > 0 ? day.worked : [undefined];
+    const rates = places
+      .map((interval) => applicableMinimumWage(policy, interval, day.date)?.hourlyMinor)
+      .filter((rate) => rate !== undefined);
+    return rates.length > 0 ? Math.max(...rates) : undefined;
+  }
+
   private reportingTime(
     day: Workday,
     policy: PolicyConfig,
@@ -320,12 +328,11 @@ export class ShiftPremiumCalculator {
       note(rule.ruleId, `No reporting time pay for ${day.date}: stated as exempt.`);
       return;
     }
-    const minimumWage = policy.jurisdiction.minimumWage;
     // With hours paid by output, regularRate is only the hourly part: the rest of the regular rate
     // follows as EARNINGS_PREMIUM_TRUE_UP, so raising it to minimum wage here would pay twice.
     const rate = hasOutputPay
       ? regularRate
-      : Decimal.max(regularRate, (minimumWage && minimumWageOn(minimumWage, day.date)) ?? 0);
+      : Decimal.max(regularRate, this.dayMinimumWage(day, policy) ?? 0);
     const owe = (minutes: number, reason: string): void => {
       if (minutes <= 0) return;
       items.push({

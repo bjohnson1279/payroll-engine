@@ -16,6 +16,8 @@ export interface WorkIntervalProps {
   readonly paidByOutput?: boolean;
   /** Tip credit per hour taken toward minimum wage, in minor units (not paid; 29 CFR 531.59). */
   readonly tipCreditMinor?: number;
+  /** City or county worked in; null for none, undefined for the pay run's own locality. */
+  readonly localityCode?: string | null;
 }
 
 export interface LocalDaySegment {
@@ -41,6 +43,7 @@ export class WorkInterval {
   public readonly hourlyRateMinor?: number;
   public readonly paidByOutput: boolean;
   public readonly tipCreditMinor: number;
+  public readonly localityCode?: string | null;
   private readonly _startMillis: number;
   private readonly _endMillis: number;
 
@@ -53,6 +56,7 @@ export class WorkInterval {
     this.hourlyRateMinor = props.paidByOutput ? 0 : props.hourlyRateMinor;
     this.paidByOutput = props.paidByOutput === true;
     this.tipCreditMinor = props.tipCreditMinor ?? 0;
+    this.localityCode = props.localityCode;
     this._startMillis = startMillis;
     this._endMillis = endMillis;
   }

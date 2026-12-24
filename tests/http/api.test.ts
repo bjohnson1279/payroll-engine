@@ -671,6 +671,45 @@ describe('Payroll Engine HTTP API (/api/v1)', () => {
     expect(overridden.json().grossPay.minorUnits).toBe(12000);
   });
 
+  it('applies local minimum wages by localityCode and lists them in GET /rules', async () => {
+    const send = async (extra: Record<string, unknown>, entry: Record<string, unknown> = {}) =>
+      app.inject({
+        method: 'POST',
+        url: '/api/v1/payruns/calculate',
+        payload: {
+          employeeId: 'emp-local',
+          payPeriod: { startDate: '2027-01-04', endDate: '2027-01-10' },
+          timezone: 'America/Los_Angeles',
+          baseRateMinor: 1800,
+          jurisdictionCode: 'US-CA',
+          entries: [
+            { id: 'mon', startUtc: '2027-01-04T17:00:00Z', endUtc: '2027-01-04T21:00:00Z', kind: 'WORKED', ...entry },
+          ],
+          ...extra,
+        },
+      });
+    const covered = await send({ localityCode: 'US-CA-OAKLAND' });
+    expect(covered.statusCode).toBe(200);
+    const sonoma = await send({ localityCode: 'US-CA-SONOMA', employerSize: 26 });
+    expect(sonoma.statusCode).toBe(422);
+    expect(sonoma.json().detail).toContain('City of Sonoma minimum wage of $19.10/hr');
+    expect((await send({ localityCode: 'US-CA-SONOMA', employerSize: 25 })).statusCode).toBe(200);
+    expect((await send({ localityCode: 'US-CA-SONOMA' })).json().detail).toContain('employerSize');
+    expect((await send({ localityCode: 'US-CA-SAN-JOSE' }, { localityCode: null })).statusCode).toBe(200);
+    expect((await send({}, { localityCode: 'US-CA-SAN-JOSE' })).statusCode).toBe(422);
+
+    const rules = (await app.inject({ method: 'GET', url: '/api/v1/rules' })).json().rules;
+    const locals = (id: string) => rules.find((r: { id: string }) => r.id === id).localMinimumWages;
+    expect(locals('US-CA')).toHaveLength(40);
+    expect(locals('US-CO').map((l: { code: string }) => l.code)).toEqual([
+      'US-CO-BOULDER',
+      'US-CO-BOULDER-COUNTY',
+      'US-CO-DENVER',
+      'US-CO-EDGEWATER',
+    ]);
+    expect(locals('US-NV')).toEqual([]);
+  });
+
   describe('additional earnings', () => {
     const payload = (extra: Record<string, unknown>, entry: Record<string, unknown> = {}) => ({
       employeeId: 'emp-earn',

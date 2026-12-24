@@ -1,6 +1,11 @@
 import type { FastifyError, FastifyReply, FastifyRequest } from 'fastify';
 import { ZodError } from 'zod';
+import { PayrunConflictError } from '../../application/PayrunService.js';
 import { DomainValidationError } from '../../domain/index.js';
+
+export class NotFoundError extends Error {
+  readonly statusCode = 404;
+}
 
 export interface ProblemFieldError {
   readonly path: string;
@@ -18,8 +23,9 @@ export interface ProblemDetails {
   readonly errors?: readonly ProblemFieldError[];
 }
 
-const ACCESS_PROBLEMS: Readonly<Record<number, { type: string; title: string }>> = {
+const NAMED_PROBLEMS: Readonly<Record<number, { type: string; title: string }>> = {
   401: { type: 'https://payroll-engine.dev/problems/unauthorized', title: 'Unauthorized' },
+  404: { type: 'https://payroll-engine.dev/problems/not-found', title: 'Not Found' },
   429: {
     type: 'https://payroll-engine.dev/problems/rate-limit-exceeded',
     title: 'Too Many Requests',
@@ -106,6 +112,19 @@ export function httpErrorHandler(
     return;
   }
 
+  if (error instanceof PayrunConflictError) {
+    const problem: ProblemDetails = {
+      type: 'https://payroll-engine.dev/problems/payrun-conflict',
+      title: 'Conflict With Saved Payruns',
+      status: 409,
+      detail: error.message,
+      instance,
+      correlationId,
+    };
+    void reply.status(409).type('application/problem+json').send(problem);
+    return;
+  }
+
   const statusCode =
     typeof fastifyErr.statusCode === 'number' && fastifyErr.statusCode >= 400
       ? fastifyErr.statusCode
@@ -121,7 +140,7 @@ export function httpErrorHandler(
         ? 'https://payroll-engine.dev/problems/internal-error'
         : 'https://payroll-engine.dev/problems/request-error',
     title: statusCode >= 500 ? 'Internal Server Error' : 'Bad Request',
-    ...ACCESS_PROBLEMS[statusCode],
+    ...NAMED_PROBLEMS[statusCode],
     status: statusCode,
     detail: statusCode >= 500 ? 'An unexpected error occurred.' : error.message,
     instance,

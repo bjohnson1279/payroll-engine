@@ -8,6 +8,7 @@ import {
   PayrollEngine,
   resolveLocalWageRules,
   Timecard,
+  WorkdaySegmenter,
   WorkInterval,
   type AdditionalEarning,
   type AdditionalEarningType,
@@ -25,6 +26,7 @@ import {
   type PayLedger,
   type PayStatement,
   type PolicyDecisionDiffEntry,
+  type PolicyRuleSet,
   type RoundingMode,
   type StateLocalOverrideHooks,
   type WorkdayFacts,
@@ -188,6 +190,8 @@ export interface PayrunCalculationOutput {
   readonly lines: readonly SerializablePayLine[];
   readonly workweekHours: readonly SerializableWorkweekHours[];
   readonly revisedPriorWorkweeks: readonly SerializableWorkweekHours[];
+  /** Prior workweeks filled in from pay run history. Absent without a history. */
+  readonly loadedPriorWorkweeks?: readonly SerializableWorkweekHours[];
   readonly auditTrail: readonly AuditEntry[];
 }
 
@@ -259,7 +263,11 @@ export interface RuleCatalogEntry {
   readonly localMinimumWages: readonly LocalMinimumWage[];
 }
 
-function serializeWorkweekHours(w: WorkweekHours): SerializableWorkweekHours {
+export function timecardIdOf(input: CalculatePayrunInput): string {
+  return input.timecardId ?? `tc-${input.employeeId}-${input.payPeriod.startDate}`;
+}
+
+export function serializeWorkweekHours(w: WorkweekHours): SerializableWorkweekHours {
   return {
     workweekKey: w.workweekKey,
     workedMinutes: w.workedMinutes,
@@ -335,7 +343,8 @@ export class CalculatePayrunUseCase {
     }));
   }
 
-  private computeStatement(input: CalculatePayrunInput): PayStatement {
+  /** Checks the input and builds what the engine calculates from. */
+  private prepare(input: CalculatePayrunInput): { timecard: Timecard; policy: PolicyRuleSet } {
     if (input.payPeriod.endDate < input.payPeriod.startDate) {
       throw new DomainValidationError(
         `payPeriod.endDate (${input.payPeriod.endDate}) must be on or after payPeriod.startDate (${input.payPeriod.startDate})`,
@@ -507,8 +516,7 @@ export class CalculatePayrunUseCase {
       };
     });
 
-    const timecardId =
-      input.timecardId ?? `tc-${input.employeeId}-${input.payPeriod.startDate}`;
+    const timecardId = timecardIdOf(input);
 
     const timecard = Timecard.create({
       id: timecardId,
@@ -523,7 +531,32 @@ export class CalculatePayrunUseCase {
       additionalEarnings,
     });
 
+    return { timecard, policy };
+  }
+
+  private computeStatement(input: CalculatePayrunInput): PayStatement {
+    const { timecard, policy } = this.prepare(input);
     return this.engine.calculate(timecard, policy);
+  }
+
+  /**
+   * Earlier workweeks the pay run's bonuses and additional earnings were earned in, that it has
+   * no hours in and does not give in priorWorkweeks.
+   */
+  missingPriorWorkweeks(input: CalculatePayrunInput): string[] {
+    const earned = new Set(
+      [...(input.bonuses ?? []), ...(input.additionalEarnings ?? [])].flatMap(
+        (pay) => pay.earnedWorkweekKeys ?? [],
+      ),
+    );
+    if (earned.size === 0) return [];
+
+    const { timecard, policy } = this.prepare(input);
+    for (const week of timecard.priorWorkweeks) earned.delete(week.workweekKey);
+    for (const item of new WorkdaySegmenter().segment(timecard.intervals, policy)) {
+      if (item.kind === 'WORKED') earned.delete(item.workweekKey);
+    }
+    return [...earned].sort();
   }
 
   private resolveHourlyRate(

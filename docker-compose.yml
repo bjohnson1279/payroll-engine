@@ -14,6 +14,8 @@ services:
       API_KEYS: ${API_KEYS:-}
       API_AUTH: ${API_AUTH:-on}
       RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-}
+      DATABASE_URL: ${DATABASE_URL:-}
+      REDIS_URL: ${REDIS_URL:-}
     restart: unless-stopped
     healthcheck:
       test:

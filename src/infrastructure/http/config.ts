@@ -10,11 +10,20 @@ export function batchLimitPerMinute(rateLimitPerMinute: number): number {
 export interface ServerConfig {
   readonly auth: ApiKeys | 'off';
   readonly rateLimitPerMinute: number;
+  /** Postgres to save pay runs in. Without it, the API remembers nothing. */
+  readonly databaseUrl?: string;
+  /** Redis to share the rate limit counts in. Without it, each process counts on its own. */
+  readonly redisUrl?: string;
 }
 
 /** Reads the server settings, and throws rather than start an API that is open by accident. */
 export function loadServerConfig(env: Readonly<Record<string, string | undefined>>): ServerConfig {
-  return { auth: readAuth(env), rateLimitPerMinute: readRateLimit(env['RATE_LIMIT_PER_MINUTE']) };
+  return {
+    auth: readAuth(env),
+    rateLimitPerMinute: readRateLimit(env['RATE_LIMIT_PER_MINUTE']),
+    databaseUrl: env['DATABASE_URL']?.trim() || undefined,
+    redisUrl: env['REDIS_URL']?.trim() || undefined,
+  };
 }
 
 function readAuth(env: Readonly<Record<string, string | undefined>>): ApiKeys | 'off' {

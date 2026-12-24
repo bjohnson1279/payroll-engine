@@ -1,6 +1,9 @@
 node_modules/
 dist/
 coverage/
+.aws-sam/
+samconfig.toml
+*.tgz
 .env
 .env.*
 *.log

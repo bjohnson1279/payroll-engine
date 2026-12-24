@@ -1,5 +1,6 @@
 import fastifyRateLimit from '@fastify/rate-limit';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { Redis } from 'ioredis';
 import { findClient, type ApiKeys } from './apiKeys.js';
 
 declare module 'fastify' {
@@ -22,6 +23,7 @@ export async function registerAccessControl(
   scope: FastifyInstance,
   auth: ApiKeys | 'off',
   rateLimitPerMinute: number,
+  redis?: Redis,
 ): Promise<void> {
   scope.decorateRequest('client', null);
 
@@ -36,6 +38,10 @@ export async function registerAccessControl(
   await scope.register(fastifyRateLimit, {
     max: rateLimitPerMinute,
     timeWindow: '1 minute',
+    redis,
+    nameSpace: 'payroll-engine:rate-limit:',
+    // An unreachable Redis lets requests through uncounted rather than stopping payroll.
+    skipOnError: true,
     keyGenerator: (request) => request.client ?? request.ip,
   });
 }

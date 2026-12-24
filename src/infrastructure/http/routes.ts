@@ -1,15 +1,20 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import {
-  CalculatePayrunUseCase,
   ENGINE_VERSION,
   RULE_VERSIONS,
   type CalculatePayrunInput,
   type PayrunCalculationOutput,
 } from '../../application/CalculatePayrunUseCase.js';
+import {
+  CalculationError,
+  PayrunConflictError,
+  type PayrunService,
+} from '../../application/PayrunService.js';
 import { DomainValidationError, type CategoryTotal } from '../../domain/index.js';
 import { batchLimitPerMinute } from './config.js';
-import { formatZodIssues } from './errorHandler.js';
+import { z } from 'zod';
+import { formatZodIssues, NotFoundError } from './errorHandler.js';
 import {
   BatchPayrunRequestSchema,
   BatchPayrunResponseSchema,
@@ -27,7 +32,7 @@ const ACCESS_ERRORS = { 401: ProblemDetailsSchema, 429: ProblemDetailsSchema };
 
 export function registerV1Routes(
   app: FastifyInstance,
-  useCase: CalculatePayrunUseCase,
+  service: PayrunService,
   rateLimitPerMinute: number,
 ): void {
   const typedApp = app.withTypeProvider<ZodTypeProvider>();
@@ -69,7 +74,7 @@ export function registerV1Routes(
     async () => {
       return {
         engineVersion: ENGINE_VERSION,
-        rules: [...useCase.listRules()].map((rule) => ({
+        rules: [...service.listRules()].map((rule) => ({
           ...rule,
           dailyOvertimeTiers: [...rule.dailyOvertimeTiers],
           consecutiveDayRule: rule.consecutiveDayRule
@@ -109,18 +114,22 @@ export function registerV1Routes(
     {
       schema: {
         tags: ['Payruns'],
-        summary: 'Calculate a single employee payrun with itemized PayLedger and AuditEntry trail',
+        summary: 'Calculate a single employee payrun with itemized PayLedger and AuditEntry trail, and save it if the server keeps history',
         body: CalculatePayrunRequestSchema,
         response: {
           200: PayrunCalculationResponseSchema,
           400: ProblemDetailsSchema,
+          409: ProblemDetailsSchema,
           422: ProblemDetailsSchema,
           ...ACCESS_ERRORS,
         },
       },
     },
     async (request) => {
-      const result = useCase.execute(request.body as CalculatePayrunInput);
+      const result = await service.calculate(
+        tenantOf(request),
+        request.body as CalculatePayrunInput,
+      );
       return toMutablePayrunResponse(result);
     },
   );
@@ -130,7 +139,7 @@ export function registerV1Routes(
     {
       schema: {
         tags: ['Payruns'],
-        summary: 'Stateless payrun preview returning itemized PayLines, PayLedger, and AuditEntry trail',
+        summary: 'Payrun preview that is never saved, returning itemized PayLines, PayLedger, and AuditEntry trail',
         body: CalculatePayrunRequestSchema,
         response: {
           200: PayrunCalculationResponseSchema,
@@ -141,7 +150,10 @@ export function registerV1Routes(
       },
     },
     async (request) => {
-      const result = useCase.execute(request.body as CalculatePayrunInput);
+      const result = await service.preview(
+        tenantOf(request),
+        request.body as CalculatePayrunInput,
+      );
       return toMutablePayrunResponse(result);
     },
   );
@@ -207,7 +219,10 @@ export function registerV1Routes(
         }
 
         try {
-          const output = useCase.execute(parsed.data as CalculatePayrunInput);
+          const output = await service.calculate(
+            tenantOf(request),
+            parsed.data as CalculatePayrunInput,
+          );
           succeededCount += 1;
           totalGrossPayMinor += output.grossPay.minorUnits;
           totalWorkedMinutes += output.totalWorkedMinutes;
@@ -234,17 +249,16 @@ export function registerV1Routes(
             result: toMutablePayrunResponse(output),
           });
         } catch (err) {
+          const code = itemErrorCode(err);
+          if (!code) throw err;
           failedCount += 1;
           results.push({
             index: i,
             employeeId: parsed.data.employeeId,
             status: 'error',
             error: {
-              code:
-                err instanceof DomainValidationError
-                  ? 'DOMAIN_VALIDATION_ERROR'
-                  : 'CALCULATION_ERROR',
-              message: err instanceof Error ? err.message : String(err),
+              code,
+              message: (err as Error).message,
             },
           });
         }
@@ -287,7 +301,8 @@ export function registerV1Routes(
       },
     },
     async (request) => {
-      const diff = useCase.executeDiff(
+      const diff = await service.diff(
+        tenantOf(request),
         request.body.previousPayload as CalculatePayrunInput,
         request.body.updatedPayload as CalculatePayrunInput,
       );
@@ -298,6 +313,45 @@ export function registerV1Routes(
       };
     },
   );
+
+  if (service.keepsHistory) {
+    typedApp.delete(
+      '/employees/:employeeId/payruns/:timecardId',
+      {
+        schema: {
+          tags: ['Payruns'],
+          summary: 'Delete a saved payrun, so that an earlier one it was built on can be corrected',
+          params: z.object({ employeeId: z.string().min(1), timecardId: z.string().min(1) }),
+          response: {
+            204: z.null(),
+            404: ProblemDetailsSchema,
+            409: ProblemDetailsSchema,
+            ...ACCESS_ERRORS,
+          },
+        },
+      },
+      async (request, reply) => {
+        const { employeeId, timecardId } = request.params;
+        if (!(await service.remove(tenantOf(request), employeeId, timecardId))) {
+          throw new NotFoundError(`No saved payrun "${timecardId}" for employee "${employeeId}".`);
+        }
+        return reply.status(204).send(null);
+      },
+    );
+  }
+}
+
+/** Each client sees only its own pay runs. No client name can contain parentheses. */
+function tenantOf(request: FastifyRequest): string {
+  return request.client ?? '(no authentication)';
+}
+
+/** Undefined for failures that are not about the item, such as an unreachable database. */
+function itemErrorCode(error: unknown): string | undefined {
+  if (error instanceof DomainValidationError) return 'DOMAIN_VALIDATION_ERROR';
+  if (error instanceof PayrunConflictError) return 'PAYRUN_CONFLICT';
+  if (error instanceof CalculationError) return 'CALCULATION_ERROR';
+  return undefined;
 }
 
 function toMutablePayrunResponse(output: PayrunCalculationOutput) {
@@ -311,6 +365,7 @@ function toMutablePayrunResponse(output: PayrunCalculationOutput) {
     lines: [...output.lines],
     workweekHours: output.workweekHours.map((w) => ({ ...w, overtime: [...w.overtime] })),
     revisedPriorWorkweeks: output.revisedPriorWorkweeks.map((w) => ({ ...w, overtime: [...w.overtime] })),
+    loadedPriorWorkweeks: output.loadedPriorWorkweeks?.map((w) => ({ ...w, overtime: [...w.overtime] })),
     auditTrail: output.auditTrail.map((entry) => ({
       ...entry,
       metadata: entry.metadata ? { ...entry.metadata } : undefined,

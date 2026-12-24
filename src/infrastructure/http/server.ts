@@ -9,9 +9,12 @@ import {
 } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import {
-  CalculatePayrunUseCase,
   ENGINE_VERSION,
+  type CalculatePayrunUseCase,
 } from '../../application/CalculatePayrunUseCase.js';
+import type { Redis } from 'ioredis';
+import type { PayrunHistory } from '../../application/PayrunHistory.js';
+import { PayrunService } from '../../application/PayrunService.js';
 import { registerAccessControl } from './accessControl.js';
 import type { ApiKeys } from './apiKeys.js';
 import { DEFAULT_RATE_LIMIT_PER_MINUTE } from './config.js';
@@ -25,6 +28,10 @@ export interface BuildServerOptions {
   readonly rateLimitPerMinute?: number;
   readonly logger?: FastifyServerOptions['logger'];
   readonly useCase?: CalculatePayrunUseCase;
+  /** Where calculated pay runs are saved. Without one, the API is stateless. */
+  readonly history?: PayrunHistory;
+  /** Shares the rate limit counts between processes. */
+  readonly redis?: Redis;
 }
 
 export async function buildServer(
@@ -56,7 +63,7 @@ export async function buildServer(
       info: {
         title: 'Payroll Engine API',
         description:
-          'Stateless, deterministic, auditable hourly payroll and overtime calculation API with data-driven US jurisdiction policies.',
+          'Deterministic, auditable hourly payroll and overtime calculation API with data-driven US jurisdiction policies.',
         version: ENGINE_VERSION,
       },
       components: {
@@ -102,12 +109,12 @@ export async function buildServer(
   });
 
   const rateLimitPerMinute = options.rateLimitPerMinute ?? DEFAULT_RATE_LIMIT_PER_MINUTE;
-  const useCase = options.useCase ?? new CalculatePayrunUseCase();
+  const service = new PayrunService({ history: options.history, useCase: options.useCase });
 
   await app.register(
     async (v1) => {
-      await registerAccessControl(v1, options.auth, rateLimitPerMinute);
-      registerV1Routes(v1, useCase, rateLimitPerMinute);
+      await registerAccessControl(v1, options.auth, rateLimitPerMinute, options.redis);
+      registerV1Routes(v1, service, rateLimitPerMinute);
     },
     { prefix: '/api/v1' },
   );

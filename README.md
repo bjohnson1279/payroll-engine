@@ -22,8 +22,8 @@ Deterministic, auditable hourly payroll and overtime calculation engine built wi
   - Entities: `Timecard`, `PayStatement`, `PayLedger`, `PayStatementDiff`
   - Services: `WorkdaySegmenter`, `OvertimeClassifier`, `HolidayCreditResolver`, `ShiftPremiumCalculator`, `AdditionalEarningsCalculator`, `BonusOvertimeCalculator`, `PayrollEngine`
   - Jurisdiction Presets: `US-FLSA`, `US-CA`, `US-NV`, `US-AK`, `US-CO`, `PR`, plus 4/10 alternative workweek and employer coverage overrides
-- **`src/application/`** — Use-case orchestration (`CalculatePayrunUseCase`) and Zod input/output schemas (`schemas.ts`)
-- **`src/infrastructure/`** — JSON `FixtureLoader`, CLI runner (`cli.ts`), and stateless Fastify HTTP API (`http/`) with OpenAPI 3.1/Swagger UI and RFC 7807 error handling
+- **`src/application/`** — Use-case orchestration (`CalculatePayrunUseCase`), saved pay runs (`PayrunService`, `PayrunHistory`) and Zod input/output schemas (`schemas.ts`)
+- **`src/infrastructure/`** — JSON `FixtureLoader`, CLI runner (`cli.ts`), Fastify HTTP API (`http/`) with OpenAPI 3.1/Swagger UI and RFC 7807 error handling, Postgres storage (`postgres/`), and the Lambda handler (`lambda.ts`)
 
 ## Quick Start
 
@@ -35,6 +35,18 @@ npm run build
 npm run cli -- fixtures/ca-8h-12h-7th-day.json --summary
 API_AUTH=off npm run server   # local use only; see Authentication
 ```
+
+Tests that need Postgres or Redis are skipped unless `TEST_DATABASE_URL` and `TEST_REDIS_URL` point at throwaway ones; CI runs them all.
+
+## Ways to Run
+
+| | Entry point | Configured by |
+| --- | --- | --- |
+| **Server** | `npm start`, or the Docker image | Environment variables |
+| **AWS Lambda** | `template.yaml` | The same variables, as stack parameters |
+| **Module** | `import { PayrunService } from 'payroll-calc-engine'` | Constructor options |
+
+Postgres and Redis are optional in all three. Without `DATABASE_URL` nothing is saved; see [Saved Pay Runs](#saved-pay-runs). Without `REDIS_URL` each process counts rate limits on its own.
 
 ### Run with Docker
 
@@ -51,12 +63,84 @@ docker run --rm payroll-calc-engine \
   node dist/src/infrastructure/cli.js fixtures/ca-8h-12h-7th-day.json --summary
 ```
 
+With Postgres and Redis next to it:
+
+```bash
+API_AUTH=off docker compose -f docker-compose.yml -f docker-compose.storage.yml up --build
+```
+
 Once running (default `http://localhost:3000`):
 
 - **Interactive Swagger UI:** `http://localhost:3000/docs`
 - **OpenAPI 3.1 JSON Spec:** `http://localhost:3000/docs/json`
 
 Every response includes `X-Engine-Version` and `X-Correlation-Id` traceability headers, and errors follow RFC 7807 (`application/problem+json` — `401` for a missing or unknown API key, `429` over the rate limit, `400` for schema validation errors with field paths, `422` for domain invariant violations).
+
+### Run on AWS Lambda
+
+`template.yaml` deploys the whole API as one function behind an API Gateway HTTP API. It needs the [AWS SAM CLI](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html) and `make`:
+
+```bash
+sam build
+sam deploy --guided   # asks for ApiKeys, and optionally DatabaseUrl, RedisUrl and the VPC
+```
+
+- Run `npm run db:migrate` against the database first. The function does not create tables, and refuses to start without them.
+- **`DatabaseUrl` ends up in the function's environment**, readable by anyone allowed to view its configuration. To keep it out of your deploy command, pass a reference such as `{{resolve:secretsmanager:payroll/db:SecretString:url}}`.
+- Every busy instance holds one database connection. For heavy use, put RDS Proxy or PgBouncer in between.
+- In a VPC, RDS and ElastiCache need security groups that let the function in. Use `?sslmode=verify-full` in `DatabaseUrl` and `rediss://` for ElastiCache with TLS.
+- Lambda limits requests and responses to 6 MB, so send large batches in smaller parts.
+
+### Import as a module
+
+The package is not on npm. Install it from the repository, or from a tarball made with `npm pack`. It is ESM only and needs Node 22.12 or later.
+
+```bash
+npm install github:bjohnson1279/payroll-engine
+```
+
+```ts
+import { CalculatePayrunUseCase, PayrunService, type PayrunHistory } from 'payroll-calc-engine';
+
+// Calculation only: synchronous, no storage.
+const statement = new CalculatePayrunUseCase().execute(input);
+
+// With saved pay runs. The first argument keeps your customers apart.
+const payroll = new PayrunService({ history });
+await payroll.calculate('customer-1', input);
+```
+
+`history` is one of:
+
+- **Nothing:** you supply `priorWorkweeks` yourself.
+- **Your own storage:** implement `PayrunHistory` (`find`, `findByWorkweeks` and `update`).
+- **The included Postgres storage,** on your own pool. It keeps to its own `payroll_engine` schema:
+
+  ```ts
+  import { migratePayrunHistory, PostgresPayrunHistory } from 'payroll-calc-engine/postgres';
+
+  await migratePayrunHistory(pool);
+  const history = new PostgresPayrunHistory(pool);
+  ```
+
+The module does not check the shape of its input as the API does. For data from outside, parse it first with `CalculatePayrunRequestSchema` from `payroll-calc-engine/schemas`. `payroll-calc-engine/http` has `buildServer`, to serve the API from your own process.
+
+## Saved Pay Runs
+
+With `DATABASE_URL` set, `POST /payruns/calculate` and `POST /payruns/batch` save the workweeks of each pay run, and later pay runs use them for bonuses and commissions earned in those weeks. `priorWorkweeks` can then be left out. `/payruns/preview` and `/payruns/diff` read saved weeks but save nothing.
+
+```bash
+DATABASE_URL=postgres://... npm run db:migrate   # once, and after upgrades
+# or, from the image:
+docker run --rm -e DATABASE_URL=postgres://... payroll-calc-engine node dist/src/infrastructure/migrateCli.js
+```
+
+- **Each client sees only its own pay runs**, by the client name of its API key. Renaming a client therefore loses sight of its history.
+- **What was used is reported** in `loadedPriorWorkweeks`. A week given in `priorWorkweeks` wins over the saved one, which is also how to bring in weeks from before storage was turned on. A week that is not found is rejected with `422`. A week without any work is never saved, so give it as `workedMinutes: 0`.
+- **A pay run is identified by employee and `timecardId`** (default `tc-<employeeId>-<startDate>`). Repeating it is safe and gives the same result; sending different entries replaces it.
+- **Order matters.** A pay run whose weeks a later one used cannot be changed or deleted, and answers `409` with the names of the later ones. Delete those (`DELETE /employees/{employeeId}/payruns/{timecardId}`), correct the first, and calculate them again.
+- **Also refused:** a second `timecardId` for the same employee's hours in an overlapping pay period (`409`), and a workweek split over two pay periods that leaves out `priorPeriodEntries` (`422`).
+- Only hours and earnings per workweek are stored, not time entries or pay lines. This is **not** a payroll record for retention rules.
 
 ## Authentication and Rate Limiting
 
@@ -79,13 +163,15 @@ curl -s http://localhost:3000/api/v1/rules -H "Authorization: Bearer $API_KEY" |
 | --- | --- | --- |
 | `API_KEYS` | none | Comma-separated `client:sha256` entries |
 | `API_AUTH` | `on` | `off` lets anyone call the API |
+| `DATABASE_URL` | none | Postgres to save pay runs in |
+| `REDIS_URL` | none | Redis to share rate limit counts in |
 | `RATE_LIMIT_PER_MINUTE` | `120` | Requests per client per minute, over all its keys. `/payruns/batch` has its own limit of a tenth of this (12), because a full batch takes most of a second of CPU |
 
 - **Rotate a key:** add a second entry with the same client name, restart, move the client over, then remove the old entry. **Revoke** by removing the entry and restarting.
 - **Limits:** responses carry `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset`, and a `429` adds `Retry-After` in seconds.
-- **Several instances:** each process counts on its own, so clients get the limit once per instance. Give `@fastify/rate-limit` a shared Redis store in `accessControl.ts` before scaling out or running on Lambda.
+- **Several instances, or Lambda:** set `REDIS_URL`, or clients get the limit once per instance. While Redis is unreachable, requests are let through uncounted and an error is logged.
 - **Not covered:** `/health`, `/docs` and requests with bad keys are not rate limited. Use HTTPS, and put a proxy or firewall in front of a public server.
-- Every client may use every endpoint. Request logs name the `client`.
+- Every client may use every endpoint, on its own saved pay runs. Request logs name the `client`.
 
 ## API Endpoints (`/api/v1`)
 
@@ -127,7 +213,7 @@ curl -s -X POST http://localhost:3000/api/v1/payruns/preview \
 
 #### Nondiscretionary bonuses and the overtime true-up
 
-Pass `bonuses` to pay a nondiscretionary bonus and the overtime it adds to the regular rate of every workweek it was earned in. Weeks before this pay run go in `priorWorkweeks`, copied from the `workweekHours` of the statements that covered them (the engine keeps no history):
+Pass `bonuses` to pay a nondiscretionary bonus and the overtime it adds to the regular rate of every workweek it was earned in. Weeks before this pay run go in `priorWorkweeks`, copied from the `workweekHours` of the statements that covered them (or are filled in from [Saved Pay Runs](#saved-pay-runs)):
 
 ```json
 {
@@ -158,7 +244,7 @@ A bonus figured as a percentage of total earnings gives `percentOfEarnings` inst
 
 With `holiday.creditMode: "OFFSET_WEEKLY_OT"`, worked-holiday premium a week left unused is credited against that week's bonus true-up (a `HOLIDAY_CREDIT_OFFSET` line with rule `FLSA_7H2_HOLIDAY_CREDIT_VS_BONUS_OVERTIME`).
 
-Store every statement's `workweekHours`, and replace stored weeks with its `revisedPriorWorkweeks`: a true-up adds to a prior week's earnings and a credit uses up its holiday premium, so the next bonus starts from the right figures.
+Without saved pay runs, store every statement's `workweekHours` yourself, and replace stored weeks with its `revisedPriorWorkweeks`: a true-up adds to a prior week's earnings and a credit uses up its holiday premium, so the next bonus starts from the right figures.
 
 #### Shift differentials, commissions, piece rates and tips
 

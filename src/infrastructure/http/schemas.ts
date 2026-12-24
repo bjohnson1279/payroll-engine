@@ -442,7 +442,7 @@ export const CalculatePayrunRequestSchema = z
       .array(WorkweekHoursSchema)
       .optional()
       .describe(
-        "Hours of earlier workweeks a bonus was earned in, for the overtime true-up. Pass back the workweekHours of the pay runs that covered those weeks (the latest run for a week split across two pay periods).",
+        "Hours of earlier workweeks a bonus was earned in, for the overtime true-up. Pass back the workweekHours of the pay runs that covered those weeks (the latest run for a week split across two pay periods). A server that keeps history fills in weeks left out here from saved pay runs; a week given here is used instead of the saved one.",
       ),
     additionalEarnings: z
       .array(AdditionalEarningSchema)
@@ -563,6 +563,10 @@ export const PayrunCalculationResponseSchema = z.object({
     .describe(
       'Prior workweeks this pay run changed (bonus true-ups added to earnings, holiday credit used). Store these in place of the earlier records.',
     ),
+  loadedPriorWorkweeks: z
+    .array(WorkweekHoursSchema)
+    .optional()
+    .describe('Prior workweeks the server filled in from saved pay runs. Present only if it keeps history.'),
   auditTrail: z.array(AuditEntrySchema),
 });
 

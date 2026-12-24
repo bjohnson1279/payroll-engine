@@ -1,0 +1,50 @@
+# Adds Postgres and Redis, so that pay runs are saved and rate limits are shared:
+#   docker compose -f docker-compose.yml -f docker-compose.storage.yml up --build
+services:
+  payroll-engine:
+    environment:
+      DATABASE_URL: postgres://payroll:payroll@postgres:5432/payroll
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: payroll-calc-engine:latest
+    command: ["node", "dist/src/infrastructure/migrateCli.js"]
+    environment:
+      DATABASE_URL: postgres://payroll:payroll@postgres:5432/payroll
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # Not published to the host. The password is for local use only.
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: payroll
+      POSTGRES_PASSWORD: payroll
+      POSTGRES_DB: payroll
+    volumes:
+      - payroll-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U payroll"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:8-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  payroll-data:

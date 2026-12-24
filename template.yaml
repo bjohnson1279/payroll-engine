@@ -1,0 +1,77 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Payroll Engine API on Lambda behind an API Gateway HTTP API. See "Run on AWS Lambda" in README.md.
+
+Parameters:
+  ApiKeys:
+    Type: String
+    NoEcho: true
+    MinLength: 1
+    Description: Comma-separated client:sha256 entries from "npm run keys:create". Holds hashes, not keys.
+  DatabaseUrl:
+    Type: String
+    NoEcho: true
+    Default: ''
+    Description: Postgres URL to save pay runs in. Leave empty to save nothing.
+  RedisUrl:
+    Type: String
+    NoEcho: true
+    Default: ''
+    Description: Redis URL to share the rate limit in. Leave empty to count per Lambda instance.
+  RateLimitPerMinute:
+    Type: Number
+    MinValue: 1
+    Default: 120
+  SubnetIds:
+    Type: CommaDelimitedList
+    Default: ''
+    Description: Subnets that can reach the database and Redis. Leave empty to run outside a VPC.
+  SecurityGroupIds:
+    Type: CommaDelimitedList
+    Default: ''
+    Description: Security groups for the function. Required with SubnetIds.
+
+Conditions:
+  InVpc: !Not [!Equals [!Join ['', !Ref SubnetIds], '']]
+
+Resources:
+  PayrollEngineFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
+    Properties:
+      CodeUri: .
+      Handler: dist/src/infrastructure/lambda.handler
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      # A batch is CPU work, and 1769 MB is one full vCPU.
+      MemorySize: 1769
+      # API Gateway gives up after 30 seconds.
+      Timeout: 29
+      Environment:
+        Variables:
+          NODE_ENV: production
+          API_KEYS: !Ref ApiKeys
+          DATABASE_URL: !Ref DatabaseUrl
+          REDIS_URL: !Ref RedisUrl
+          RATE_LIMIT_PER_MINUTE: !Ref RateLimitPerMinute
+          # Lets connections to RDS and ElastiCache verify Amazon's certificates.
+          NODE_EXTRA_CA_CERTS: /var/runtime/ca-cert.pem
+      VpcConfig: !If
+        - InVpc
+        - SubnetIds: !Ref SubnetIds
+          SecurityGroupIds: !Ref SecurityGroupIds
+        - !Ref AWS::NoValue
+      Events:
+        Api:
+          Type: HttpApi
+
+  PayrollEngineLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${PayrollEngineFunction}
+      RetentionInDays: 90
+
+Outputs:
+  ApiUrl:
+    Value: !Sub https://${ServerlessHttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}

@@ -52,8 +52,8 @@ export interface WorkweekOvertimeHours {
 
 /**
  * Hours of one workweek, enough to recompute the overtime a bonus adds to it. The engine
- * keeps no history, so for weeks before this pay run the caller supplies these, normally by
- * storing the `workweekHours` of each PayStatement and passing them back.
+ * itself keeps no history: weeks before this pay run come from the `workweekHours` of earlier
+ * PayStatements, stored by the caller or by PayrunService.
  */
 export interface WorkweekHours {
   readonly workweekKey: string;

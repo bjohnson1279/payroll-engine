@@ -46,7 +46,7 @@ export const US_CA_JURISDICTION: JurisdictionPolicy = {
   weeklyOvertimeRuleId: 'CA_WEEKLY_OT_40H',
   minimumWage: {
     ruleId: 'CA_STATE_MINIMUM_WAGE',
-    schedule: [{ effectiveDate: '2025-01-01', hourlyMinor: 1650 }, { effectiveDate: '2026-01-01', hourlyMinor: 1690 }],
+    schedule: [{ effectiveDate: '2025-01-01', hourlyMinor: 1650 }, { effectiveDate: '2026-01-01', hourlyMinor: 1690 }, { effectiveDate: '2027-01-01', hourlyMinor: 1740 }],
   },
   flatSumBonusOvertime: {
     method: 'NON_OVERTIME_HOURS_FULL_MULTIPLIER',
@@ -151,7 +151,7 @@ export const US_CO_JURISDICTION: JurisdictionPolicy = {
   },
   minimumWage: {
     ruleId: 'CO_STATE_MINIMUM_WAGE',
-    schedule: [{ effectiveDate: '2025-01-01', hourlyMinor: 1481 }, { effectiveDate: '2026-01-01', hourlyMinor: 1516 }],
+    schedule: [{ effectiveDate: '2025-01-01', hourlyMinor: 1481 }, { effectiveDate: '2026-01-01', hourlyMinor: 1516 }, { effectiveDate: '2027-01-01', hourlyMinor: 1571 }],
   },
 };
 

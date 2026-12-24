@@ -30,10 +30,10 @@ export const ENGINE_VERSION = '1.0.0';
 
 export const RULE_VERSIONS: Readonly<Record<string, string>> = {
   'US-FLSA': '2026.4',
-  'US-CA': '2026.4',
+  'US-CA': '2026.5',
   'US-NV': '2026.4',
   'US-AK': '2026.4',
-  'US-CO': '2026.4',
+  'US-CO': '2026.5',
   PR: '2026.4',
 };
 

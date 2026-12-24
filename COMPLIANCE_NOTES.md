@@ -33,7 +33,7 @@
    - Does not model meal/rest break premiums, split-shift premiums, reporting-time pay, or industry-specific Wage Order exceptions.
 
 3. **Nevada (`US-NV`)**
-   - Models the statutory wage-threshold eligibility gate (`regularRate < 1.5 * minWage`) using an illustrative 2026 baseline `$12.00/hr` minimum wage (`$18.00/hr` threshold). Employers must keep `minWageHourlyMinor` synchronized with current Nevada statutory rates and applicable health-benefit rules.
+   - Models the statutory wage-threshold eligibility gate (`regularRate < 1.5 * minWage`) using an illustrative 2026-2027 baseline `$12.00/hr` minimum wage (`$18.00/hr` threshold). Employers must keep `minWageHourlyMinor` synchronized with current Nevada statutory rates and applicable health-benefit rules.
    - Supports both `ROLLING_24H` shift-anchored workday windows (default) and a `CALENDAR_WORKDAY` midnight-reset toggle (`withMidnightResetToggle`).
    - Supports `NV_4X10_ALTERNATIVE_WORKWEEK` for mutual 4/10 schedule agreements (modeled after NRS 608.018(2)(b)).
 
@@ -61,7 +61,18 @@
    - In `ROLLING_24H` mode, a shift crossing the workweek start is split so each hour counts in the workweek in which it was worked.
 
 7. **Minimum Wage Floor**
-   - Every preset carries a dated `minimumWage` schedule (illustrative 2026 baseline: FLSA $7.25, CA $16.90, NV $12.00, AK $13.00 then $14.00 from 2026-07-01 and $15.00 from 2027-07-01, CO $15.16, PR $10.50). The rate in effect on each worked hour's local date applies.
+   - Every preset carries a dated `minimumWage` schedule (illustrative). The rate in effect on each worked hour's local date applies, so a shift crossing a rate change at a flat old rate is rejected; enter it as two entries with their own `rateMinor`.
+
+     | Preset | 2026 | 2027 | Source (checked 2026-12-23) |
+     | --- | --- | --- | --- |
+     | `US-FLSA` | $7.25 | $7.25, no change | [US DOL](https://www.dol.gov/agencies/whd/minimum-wage/state) |
+     | `US-CA` | $16.90 | $17.40 from 2027-01-01 | [CA DIR](https://www.dir.ca.gov/DIRNews/2026/2026-66.html) |
+     | `US-NV` | $12.00 | $12.00, no change announced; the $18.00 daily overtime threshold (1.5x) is also unchanged | [NV Labor Commissioner, 2026-07-01 bulletin](https://labor.nv.gov/uploadedFiles/labornvgov/content/Employer/26.06.29%20Annual%20Bulletin%20-%20Daily%20Overtime.pdf) |
+     | `US-AK` | $13.00, then $14.00 from 2026-07-01 | $15.00 from 2027-07-01; CPI-adjusted each January from 2028 | [AK DOLWD](https://labor.alaska.gov/lss/documents/Ballot_Measure_1_FAQ.pdf) |
+     | `US-CO` | $15.16 | $15.71 from 2027-01-01 | [CDLE 2027 PAY CALC Order](https://cdle.colorado.gov/sites/g/files/lrnvjt4661/files/adopted_2027_pay_calc_order_7_ccr_1103-14_11.5.2026.pdf) |
+     | `PR` | $10.50 | $10.50, no increase decreed | [Act 47-2021](https://bvirtualogp.pr.gov/ogp/Bvirtual/leyesreferencia/PDF/2-ingles/47-2021.pdf) |
+
+   - If Nevada's minimum wage changes, update both `minimumWage` and `dailyWageThreshold.minWageHourlyMinor` in the preset.
    - Any worked hour paid below the floor (base rate or shift-specific rate) rejects the payrun with a `DomainValidationError` (`422` over HTTP). The check is per hour, not averaged across the workweek, which is the stricter state-law standard; FLSA alone allows workweek averaging.
    - City and county ordinances (e.g. Denver, San Francisco, Los Angeles) are not built in: supply them with `policyOverrides.minimumWage`, which replaces the preset schedule. `minimumWage: null` disables the check (e.g. for tipped employees, since tip credits are not modeled).
 

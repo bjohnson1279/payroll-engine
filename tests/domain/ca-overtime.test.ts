@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  applyJurisdictionOverrides,
   CA_4X10_ALTERNATIVE_WORKWEEK,
   createPolicyConfig,
   Money,
@@ -9,6 +10,12 @@ import {
   withAlternativeWorkweek,
   WorkInterval,
 } from '../../src/domain/index.js';
+
+// These cases use unbroken shifts to test overtime alone; see ca-shift-premiums.test.ts for meal premiums.
+const CA_OVERTIME_ONLY = applyJurisdictionOverrides(US_CA_JURISDICTION, {
+  overrideId: 'OVERTIME_ONLY',
+  shiftPremiums: { mealPeriod: null },
+});
 
 function makeLocalPdtInterval(
   id: string,
@@ -38,7 +45,7 @@ function makeLocalPdtInterval(
 describe('US-CA Overtime Rules (data-driven policy)', () => {
   const engine = new PayrollEngine();
   const policy = createPolicyConfig({
-    jurisdiction: US_CA_JURISDICTION,
+    jurisdiction: CA_OVERTIME_ONLY,
     workweek: { startDayOfWeek: 1, startHourLocal: 0, timezone: 'America/Los_Angeles' },
   });
 
@@ -168,7 +175,7 @@ describe('US-CA Overtime Rules (data-driven policy)', () => {
 
   it('supports CA 4/10 alternative workweek: 4x10h is straight-time, >10h is 1.5x, >12h is 2.0x', () => {
     const altPolicy = createPolicyConfig({
-      jurisdiction: withAlternativeWorkweek(US_CA_JURISDICTION, CA_4X10_ALTERNATIVE_WORKWEEK),
+      jurisdiction: withAlternativeWorkweek(CA_OVERTIME_ONLY, CA_4X10_ALTERNATIVE_WORKWEEK),
       workweek: { startDayOfWeek: 1, startHourLocal: 0, timezone: 'America/Los_Angeles' },
     });
 
@@ -208,7 +215,7 @@ describe('US-CA Overtime Rules (data-driven policy)', () => {
 
   it('enforces CA 4/10 unscheduled workday overtime (1.5x first 8h, 2.0x after 8h) on a 5th worked day', () => {
     const altPolicy = createPolicyConfig({
-      jurisdiction: withAlternativeWorkweek(US_CA_JURISDICTION, CA_4X10_ALTERNATIVE_WORKWEEK),
+      jurisdiction: withAlternativeWorkweek(CA_OVERTIME_ONLY, CA_4X10_ALTERNATIVE_WORKWEEK),
       workweek: { startDayOfWeek: 1, startHourLocal: 0, timezone: 'America/Los_Angeles' },
     });
 
@@ -243,7 +250,7 @@ describe('US-CA Overtime Rules (data-driven policy)', () => {
 
   it('enforces CA 4/10 unscheduled workday overtime using explicit scheduledDaysOfWeek even under 40h/week', () => {
     const explicitSchedulePolicy = createPolicyConfig({
-      jurisdiction: withAlternativeWorkweek(US_CA_JURISDICTION, {
+      jurisdiction: withAlternativeWorkweek(CA_OVERTIME_ONLY, {
         ...CA_4X10_ALTERNATIVE_WORKWEEK,
         scheduledDaysOfWeek: [1, 2, 3, 4], // Mon-Thu scheduled
       }),

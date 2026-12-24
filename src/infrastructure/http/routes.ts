@@ -73,6 +73,17 @@ export function registerV1Routes(
           minimumWage: rule.minimumWage
             ? { ...rule.minimumWage, schedule: [...rule.minimumWage.schedule] }
             : undefined,
+          shiftPremiums: rule.shiftPremiums
+            ? {
+                ...rule.shiftPremiums,
+                mealPeriod: rule.shiftPremiums.mealPeriod
+                  ? {
+                      ...rule.shiftPremiums.mealPeriod,
+                      periods: [...rule.shiftPremiums.mealPeriod.periods],
+                    }
+                  : undefined,
+              }
+            : undefined,
         })),
       };
     },

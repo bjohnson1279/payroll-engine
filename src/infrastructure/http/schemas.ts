@@ -18,6 +18,11 @@ export const PayCategorySchema = z.enum([
   'PTO',
   'NONDISCRETIONARY_BONUS',
   'BONUS_OVERTIME_TRUE_UP',
+  'MEAL_PERIOD_PREMIUM',
+  'REST_PERIOD_PREMIUM',
+  'SPLIT_SHIFT_PREMIUM',
+  'REPORTING_TIME_PAY',
+  'BONUS_PREMIUM_TRUE_UP',
 ]);
 
 export const RoundingModeSchema = z.enum(['HALF_EVEN', 'HALF_UP']);
@@ -109,12 +114,94 @@ export const WorkweekHoursSchema = z.object({
     .nonnegative()
     .optional()
     .describe('Worked-holiday premium (OFFSET_WEEKLY_OT) not yet credited against overtime in the week.'),
+  premiumPayMinutes: z
+    .number()
+    .nonnegative()
+    .optional()
+    .describe('Meal, rest and reporting-time premium hours of the week, in minutes.'),
+  premiumPayMinor: z
+    .number()
+    .int()
+    .nonnegative()
+    .optional()
+    .describe('Paid for premiumPayMinutes. A later bonus earned in the week raises it.'),
 });
 
 export const FlatSumBonusOvertimeSchema = z.object({
   method: z.literal('NON_OVERTIME_HOURS_FULL_MULTIPLIER'),
   ruleId: z.string().min(1),
   description: z.string().optional(),
+});
+
+export const MealPeriodRuleSchema = z.object({
+  minimumMealMinutes: z.number().int().positive(),
+  periods: z
+    .array(
+      z.object({
+        requiredAfterMinutes: z.number().int().positive(),
+        waivableUpToMinutes: z.number().int().nonnegative(),
+      }),
+    )
+    .min(1)
+    .max(2),
+  ruleId: z.string().min(1),
+});
+
+export const RestPeriodRuleSchema = z.object({
+  minimumWorkedMinutes: z.number().int().nonnegative(),
+  ruleId: z.string().min(1),
+});
+
+export const SplitShiftRuleSchema = z.object({
+  maxMealMinutes: z.number().int().nonnegative(),
+  ruleId: z.string().min(1),
+});
+
+export const ReportingTimeRuleSchema = z.object({
+  minimumMinutes: z.number().int().nonnegative(),
+  maximumMinutes: z.number().int().positive(),
+  secondReportMinutes: z.number().int().nonnegative(),
+  ruleId: z.string().min(1),
+});
+
+export const ShiftPremiumRulesSchema = z.object({
+  mealPeriod: MealPeriodRuleSchema.optional(),
+  restPeriod: RestPeriodRuleSchema.optional(),
+  splitShift: SplitShiftRuleSchema.optional(),
+  reportingTime: ReportingTimeRuleSchema.optional(),
+});
+
+export const WorkdaySchema = z.object({
+  date: z
+    .string()
+    .regex(ISO_DATE_REGEX, 'Must be YYYY-MM-DD')
+    .describe('Local date. A shift that runs past midnight belongs to the date it began.'),
+  mealPeriod: z
+    .enum(['PROVIDED', 'NOT_PROVIDED'])
+    .optional()
+    .describe(
+      'Leave out to judge meal periods from the gaps between worked entries. PROVIDED: provided although the entries do not show it (skipped by choice, on-duty meal agreement). NOT_PROVIDED: a recorded meal was not a real one.',
+    ),
+  waivedMealPeriods: z
+    .array(z.enum(['FIRST', 'SECOND']))
+    .optional()
+    .describe('Waived by mutual consent. California: FIRST up to 6h worked, SECOND up to 12h.'),
+  missedRestPeriod: z
+    .boolean()
+    .optional()
+    .describe('A required rest period was not provided. Never inferred from entries.'),
+  scheduledMinutes: z
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .describe('The employee reported for a shift scheduled this long. Leave out if they did not report.'),
+  secondReportEntryIds: z
+    .array(z.string().min(1))
+    .optional()
+    .describe('Entries worked on a required second report that day; empty if no work was given.'),
+  reportingTimeExempt: z.boolean().optional().describe('No reporting time pay is due (e.g. utility failure, employee left by choice).'),
+  splitShiftExempt: z.boolean().optional().describe("Unpaid gaps were the employee's choice, or the employee lives at the workplace."),
 });
 
 export const OvertimeTierSchema = z.object({
@@ -200,6 +287,16 @@ export const PolicyOverridesSchema = z.object({
   flatSumBonusOvertime: FlatSumBonusOvertimeSchema.nullable()
     .optional()
     .describe('Replace the flat-sum bonus overtime rule, or null to use the FLSA method.'),
+  shiftPremiums: z
+    .object({
+      mealPeriod: MealPeriodRuleSchema.nullable().optional(),
+      restPeriod: RestPeriodRuleSchema.nullable().optional(),
+      splitShift: SplitShiftRuleSchema.nullable().optional(),
+      reportingTime: ReportingTimeRuleSchema.nullable().optional(),
+    })
+    .nullable()
+    .optional()
+    .describe('Replace single break or shift premium rules; null turns one, or all, off.'),
 });
 
 export const WorkweekConfigSchema = z.object({
@@ -261,6 +358,12 @@ export const CalculatePayrunRequestSchema = z
       .optional()
       .describe(
         "Hours of earlier workweeks a bonus was earned in, for the overtime true-up. Pass back the workweekHours of the pay runs that covered those weeks (the latest run for a week split across two pay periods).",
+      ),
+    workdays: z
+      .array(WorkdaySchema)
+      .optional()
+      .describe(
+        'What time entries cannot show about a workday, for US-CA meal, rest, split-shift and reporting-time premiums. Rejected where the jurisdiction has no such premiums.',
       ),
   })
   .refine(
@@ -462,6 +565,7 @@ export const RuleCatalogEntrySchema = z.object({
   consecutiveHoursRule: ConsecutiveHoursRuleSchema.optional(),
   minimumWage: MinimumWageRuleSchema.optional(),
   flatSumBonusOvertime: FlatSumBonusOvertimeSchema.optional(),
+  shiftPremiums: ShiftPremiumRulesSchema.optional(),
 });
 
 export const RulesResponseSchema = z.object({

@@ -16,7 +16,12 @@ export type PayCategory =
   | 'HOLIDAY_CREDIT_OFFSET'
   | 'PTO'
   | 'NONDISCRETIONARY_BONUS'
-  | 'BONUS_OVERTIME_TRUE_UP';
+  | 'BONUS_OVERTIME_TRUE_UP'
+  | 'MEAL_PERIOD_PREMIUM'
+  | 'REST_PERIOD_PREMIUM'
+  | 'SPLIT_SHIFT_PREMIUM'
+  | 'REPORTING_TIME_PAY'
+  | 'BONUS_PREMIUM_TRUE_UP';
 
 /**
  * FLAT_SUM: a fixed amount not tied to output or earnings (attendance, safety, retention).

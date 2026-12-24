@@ -22,6 +22,7 @@ import {
   type PolicyDecisionDiffEntry,
   type RoundingMode,
   type StateLocalOverrideHooks,
+  type WorkdayFacts,
   type WorkIntervalKind,
   type WorkweekConfig,
 } from '../domain/index.js';
@@ -30,7 +31,7 @@ export const ENGINE_VERSION = '1.0.0';
 
 export const RULE_VERSIONS: Readonly<Record<string, string>> = {
   'US-FLSA': '2026.4',
-  'US-CA': '2026.5',
+  'US-CA': '2026.6',
   'US-NV': '2026.4',
   'US-AK': '2026.4',
   'US-CO': '2026.5',
@@ -71,6 +72,9 @@ export interface BonusInput {
   readonly description?: string;
 }
 
+/** What time entries cannot show about one workday; see WorkdayFacts. */
+export type WorkdayInput = Omit<WorkdayFacts, 'isCarryIn'>;
+
 export interface CalculatePayrunInput {
   readonly timecardId?: string;
   readonly employeeId: string;
@@ -101,6 +105,11 @@ export interface CalculatePayrunInput {
    * covered them), so the bonus overtime in those weeks can be trued up.
    */
   readonly priorWorkweeks?: readonly WorkweekHours[];
+  /**
+   * Break, schedule and reporting facts per workday, for California premiums. Dates in the 7
+   * days before payPeriod.startDate describe priorPeriodEntries and are not paid again.
+   */
+  readonly workdays?: readonly WorkdayInput[];
 }
 
 export interface SerializablePayLine {
@@ -121,6 +130,8 @@ export interface SerializableWorkweekHours {
   readonly overtime: { multiplier: string; minutes: number; creditableMinutes?: number }[];
   readonly totalEarningsMinor?: number;
   readonly unusedHolidayCreditMinor?: number;
+  readonly premiumPayMinutes?: number;
+  readonly premiumPayMinor?: number;
 }
 
 export interface PayrunCalculationOutput {
@@ -205,6 +216,7 @@ export interface RuleCatalogEntry {
   readonly consecutiveHoursRule?: JurisdictionPolicy['consecutiveHoursRule'];
   readonly minimumWage?: JurisdictionPolicy['minimumWage'];
   readonly flatSumBonusOvertime?: JurisdictionPolicy['flatSumBonusOvertime'];
+  readonly shiftPremiums?: JurisdictionPolicy['shiftPremiums'];
 }
 
 function serializeWorkweekHours(w: WorkweekHours): SerializableWorkweekHours {
@@ -220,6 +232,8 @@ function serializeWorkweekHours(w: WorkweekHours): SerializableWorkweekHours {
     ...(w.unusedHolidayCreditMinor !== undefined
       ? { unusedHolidayCreditMinor: w.unusedHolidayCreditMinor }
       : {}),
+    ...(w.premiumPayMinutes !== undefined ? { premiumPayMinutes: w.premiumPayMinutes } : {}),
+    ...(w.premiumPayMinor !== undefined ? { premiumPayMinor: w.premiumPayMinor } : {}),
   };
 }
 
@@ -275,6 +289,7 @@ export class CalculatePayrunUseCase {
       consecutiveHoursRule: preset.consecutiveHoursRule,
       minimumWage: preset.minimumWage,
       flatSumBonusOvertime: preset.flatSumBonusOvertime,
+      shiftPremiums: preset.shiftPremiums,
     }));
   }
 
@@ -394,6 +409,15 @@ export class CalculatePayrunUseCase {
       };
     });
 
+    const workdays: WorkdayFacts[] = (input.workdays ?? []).map((day) => {
+      if (day.date > endDate || day.date < carryInEarliest) {
+        throw new DomainValidationError(
+          `workdays date ${day.date} is outside payPeriod ${startDate}..${endDate} and the 7 days before it`,
+        );
+      }
+      return { ...day, isCarryIn: day.date < startDate };
+    });
+
     const timecardId =
       input.timecardId ?? `tc-${input.employeeId}-${input.payPeriod.startDate}`;
 
@@ -406,6 +430,7 @@ export class CalculatePayrunUseCase {
       maxIntervalMinutes: input.maxIntervalMinutes,
       bonuses,
       priorWorkweeks: input.priorWorkweeks,
+      workdays,
     });
 
     return this.engine.calculate(timecard, policy);

@@ -76,9 +76,9 @@ describe('Minimum wage floor', () => {
       baseRateMinor: 1700,
       timezone: 'America/Los_Angeles',
       jurisdictionCode: 'US-CA',
-      entries: [entry('a', '2026-07-06T15:00:00Z', '2026-07-06T23:00:00Z')],
+      entries: [entry('a', '2026-07-06T15:00:00Z', '2026-07-06T19:00:00Z')],
     };
-    expect(uc.execute(input).grossPay.minorUnits).toBe(13600);
+    expect(uc.execute(input).grossPay.minorUnits).toBe(6800);
     expect(() =>
       uc.execute({
         ...input,
@@ -97,7 +97,7 @@ describe('Minimum wage floor', () => {
         baseRateMinor: 100,
         policyOverrides: { overrideId: 'NO_FLOOR', minimumWage: null },
       }).grossPay.minorUnits,
-    ).toBe(800);
+    ).toBe(400);
   });
 });
 
@@ -143,6 +143,7 @@ describe('2027 minimum wage rates', () => {
     const out = uc.execute({
       ...newYear,
       baseRateMinor: 1690,
+      workdays: [{ date: '2026-12-31', mealPeriod: 'PROVIDED' }],
       entries: [
         entry('nye-2026', '2027-01-01T04:00:00Z', '2027-01-01T08:00:00Z'),
         { ...entry('nye-2027', '2027-01-01T08:00:00Z', '2027-01-01T12:00:00Z'), rateMinor: 1740 },

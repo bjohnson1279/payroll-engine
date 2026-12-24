@@ -19,6 +19,8 @@ import { BonusOvertimeCalculator } from './BonusOvertimeCalculator.js';
 import { HolidayCreditResolver } from './HolidayCreditResolver.js';
 import type { WorkweekHours } from '../value-objects/Bonus.js';
 import { OvertimeClassifier } from './OvertimeClassifier.js';
+import { minimumWageOn } from './minimumWage.js';
+import { ShiftPremiumCalculator } from './ShiftPremiumCalculator.js';
 
 function formatHours(minutes: number): string {
   return new Decimal(minutes).div(60).toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toString();
@@ -46,6 +48,7 @@ export class PayrollEngine {
     private readonly overtimeClassifier: OvertimeClassifier = new OvertimeClassifier(),
     private readonly holidayCreditResolver: HolidayCreditResolver = new HolidayCreditResolver(),
     private readonly bonusOvertimeCalculator: BonusOvertimeCalculator = new BonusOvertimeCalculator(),
+    private readonly shiftPremiumCalculator: ShiftPremiumCalculator = new ShiftPremiumCalculator(),
   ) {}
 
   private computeWorkweekRegularRates(
@@ -150,15 +153,7 @@ export class PayrollEngine {
 
   /** Minimum hourly rate (minor units) in effect on a local date, or undefined if none yet. */
   static minimumWageOn(rule: MinimumWageRule, localDate: string): number | undefined {
-    let rate: number | undefined;
-    let rateDate = '';
-    for (const step of rule.schedule) {
-      if (step.effectiveDate <= localDate && step.effectiveDate >= rateDate) {
-        rate = step.hourlyMinor;
-        rateDate = step.effectiveDate;
-      }
-    }
-    return rate;
+    return minimumWageOn(rule, localDate);
   }
 
   /**
@@ -457,10 +452,76 @@ export class PayrollEngine {
       });
     }
 
-    // 3. Nondiscretionary bonuses: the bonus itself, plus the overtime it adds to every
-    //    workweek it was earned in (current weeks and, as a true-up, prior weeks).
+    // 3. Break and shift premiums (missed meal/rest periods, split shifts, reporting time).
     const rounding =
       policy.roundingMode === 'HALF_EVEN' ? Decimal.ROUND_HALF_EVEN : Decimal.ROUND_HALF_UP;
+    const shiftPremiums = this.shiftPremiumCalculator.calculate(
+      timecard,
+      policy,
+      (key) =>
+        regularRatesByWeek.get(key)?.regularRateMinorDecimal ??
+        new Decimal(timecard.hourlyRate.minorUnits),
+    );
+    rawAuditEntries.push(...shiftPremiums.auditEntries);
+    const premiumPayByWeek = new Map<string, { minutes: number; minor: number }>();
+    for (const item of shiftPremiums.items) {
+      const amount = Money.fromMinorUnits(
+        item.amountMinorExact.toDecimalPlaces(0, rounding).toNumber(),
+        policy.currency,
+      );
+      if (item.atRegularRate) {
+        const week = premiumPayByWeek.get(item.workweekKey) ?? { minutes: 0, minor: 0 };
+        week.minutes += item.minutes;
+        week.minor += amount.minorUnits;
+        premiumPayByWeek.set(item.workweekKey, week);
+      }
+      if (item.isCarryIn) continue;
+
+      lineCounter += 1;
+      const lineId = `line-${lineCounter}`;
+      const baseRateMinor = item.rateMinorExact.toDecimalPlaces(0, rounding).toNumber();
+      const shared = {
+        category: item.category,
+        workweekKey: item.workweekKey,
+        localDate: item.localDate,
+        minutes: item.minutes,
+        multiplier: '1',
+        ruleId: item.ruleId,
+      };
+      lines.push({
+        ...shared,
+        id: lineId,
+        baseRate: Money.fromMinorUnits(baseRateMinor, policy.currency),
+        amount,
+      });
+      const hoursStr = formatHours(item.minutes);
+      ledgerEntries.push({
+        ...shared,
+        entryId: `ledger-${lineCounter}`,
+        payLineId: lineId,
+        hours: hoursStr,
+        baseRateMinor,
+        amountMinor: amount.minorUnits,
+        creditAppliedMinor: 0,
+      });
+      rawAuditEntries.push({
+        ...shared,
+        payLineId: lineId,
+        hours: hoursStr,
+        rateMinor: baseRateMinor,
+        amountMinor: amount.minorUnits,
+        creditAppliedMinor: 0,
+        explanation: `${item.category} on ${item.localDate}: ${item.explanation} = $${amount.toDecimalString()} [${item.ruleId}]`,
+        metadata: {
+          exactMinorDecimal: item.amountMinorExact.toString(),
+          rateMinorExact: item.rateMinorExact.toString(),
+          roundingMode: policy.roundingMode,
+        },
+      });
+    }
+
+    // 4. Nondiscretionary bonuses: the bonus itself, plus the overtime it adds to every
+    //    workweek it was earned in (current weeks and, as a true-up, prior weeks).
     const creditable = holidayResolution.creditableCategories;
     const currentWeeks: WorkweekHours[] = BonusOvertimeCalculator.summarizeWorkweekHours(
       holidayResolution.slices,
@@ -475,6 +536,12 @@ export class PayrollEngine {
       ),
       ...(creditable
         ? { unusedHolidayCreditMinor: holidayResolution.unusedCreditMinorByWeek.get(w.workweekKey) ?? 0 }
+        : {}),
+      ...(premiumPayByWeek.has(w.workweekKey)
+        ? {
+            premiumPayMinutes: premiumPayByWeek.get(w.workweekKey)!.minutes,
+            premiumPayMinor: premiumPayByWeek.get(w.workweekKey)!.minor,
+          }
         : {}),
     }));
     const bonusResult = this.bonusOvertimeCalculator.calculate(
@@ -535,7 +602,7 @@ export class PayrollEngine {
         explanation:
           item.category === 'NONDISCRETIONARY_BONUS'
             ? `NONDISCRETIONARY_BONUS "${item.bonusId}" paid ${item.localDate}: $${amount.toDecimalString()} [${item.ruleId}]`
-            : item.category === 'HOLIDAY_CREDIT_OFFSET'
+            : item.category === 'HOLIDAY_CREDIT_OFFSET' || item.category === 'BONUS_PREMIUM_TRUE_UP'
               ? `${item.explanation ?? 'Holiday premium credited against bonus overtime'} [${item.ruleId}]`
               : `BONUS_OVERTIME_TRUE_UP "${item.bonusId}"${item.isPriorWorkweek ? ' (prior workweek)' : ''}: ${hoursStr}h overtime in workweek ${item.workweekKey} x bonus regular-rate increase $${item.rateMinorExact.div(100).toFixed(4)}/hr x ${item.multiplier} = $${amount.toDecimalString()} [${item.ruleId}]`,
         metadata: {
@@ -548,7 +615,7 @@ export class PayrollEngine {
       });
     }
 
-    // 4. Aggregate totalsByCategory & grossPay deterministically
+    // 5. Aggregate totalsByCategory & grossPay deterministically
     const totalsMap: Record<string, { minutes: number; amountMinor: number }> = {};
     let grossMinor = 0;
 
@@ -586,7 +653,7 @@ export class PayrollEngine {
       ...entry,
     }));
 
-    // 5. Deterministic statementId derived from canonical inputs and results
+    // 6. Deterministic statementId derived from canonical inputs and results
     const canonicalKey = JSON.stringify({
       timecardId: timecard.id,
       employeeId: timecard.employeeId,

@@ -6,6 +6,7 @@ import {
   type WorkweekHours,
 } from '../value-objects/Bonus.js';
 import type { Money } from '../value-objects/Money.js';
+import { validateWorkdayFacts, type WorkdayFacts } from '../value-objects/WorkdayFacts.js';
 import type { WorkInterval } from '../value-objects/WorkInterval.js';
 
 export interface TimecardProps {
@@ -31,6 +32,8 @@ export interface TimecardProps {
    * Must not repeat a workweek this timecard has intervals in.
    */
   readonly priorWorkweeks?: readonly WorkweekHours[];
+  /** Break, schedule and reporting facts per workday, for break and shift premiums. */
+  readonly workdays?: readonly WorkdayFacts[];
 }
 
 export const DEFAULT_MAX_INTERVAL_MINUTES = 1440;
@@ -43,6 +46,7 @@ export class Timecard {
   public readonly carryInIntervalIds: ReadonlySet<string>;
   public readonly bonuses: readonly NondiscretionaryBonus[];
   public readonly priorWorkweeks: readonly WorkweekHours[];
+  public readonly workdays: readonly WorkdayFacts[];
 
   private constructor(props: TimecardProps) {
     this.id = props.id;
@@ -52,6 +56,7 @@ export class Timecard {
     this.carryInIntervalIds = new Set(props.carryInIntervalIds ?? []);
     this.bonuses = props.bonuses ?? [];
     this.priorWorkweeks = props.priorWorkweeks ?? [];
+    this.workdays = props.workdays ?? [];
   }
 
   static create(props: TimecardProps): Timecard {
@@ -111,6 +116,8 @@ export class Timecard {
       }
       priorKeys.add(week.workweekKey);
     }
+
+    validateWorkdayFacts(props.workdays ?? []);
 
     // Sort deterministically by (startMillis, endMillis, id)
     const sorted = [...props.intervals].sort((a, b) => {

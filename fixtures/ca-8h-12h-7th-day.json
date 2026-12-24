@@ -13,6 +13,7 @@
     "roundingMode": "HALF_EVEN",
     "baseRateMinor": 2000,
     "jurisdictionCode": "US-CA",
+    "policyOverrides": { "overrideId": "OVERTIME_ONLY", "shiftPremiums": { "mealPeriod": null } },
     "workweek": {
       "startDayOfWeek": 1,
       "startHourLocal": 0,

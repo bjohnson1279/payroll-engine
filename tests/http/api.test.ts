@@ -95,6 +95,7 @@ describe('Payroll Engine HTTP API (/api/v1)', () => {
         timezone: 'America/Los_Angeles',
         baseRateMinor: 2000,
         jurisdictionCode: 'US-CA',
+        policyOverrides: { overrideId: 'OVERTIME_ONLY', shiftPremiums: { mealPeriod: null } },
         entries: [
           {
             id: 'mon-14h',
@@ -129,6 +130,7 @@ describe('Payroll Engine HTTP API (/api/v1)', () => {
         jurisdictionCode: 'US-CA',
         policyOverrides: {
           overrideId: 'CA_ALT_WORKWEEK_4X10',
+          shiftPremiums: { mealPeriod: null },
           alternativeWorkweek: {
             enabled: true,
             dailyStraightTimeLimitMinutes: 600,
@@ -266,6 +268,7 @@ describe('Payroll Engine HTTP API (/api/v1)', () => {
             timezone: 'America/Los_Angeles',
             baseRateMinor: 2500,
             jurisdictionCode: 'US-CA',
+            policyOverrides: { overrideId: 'OVERTIME_ONLY', shiftPremiums: { mealPeriod: null } },
             entries: [
               {
                 id: 'mon',
@@ -302,6 +305,7 @@ describe('Payroll Engine HTTP API (/api/v1)', () => {
       timezone: 'America/Los_Angeles',
       baseRateMinor: 2000,
       jurisdictionCode: 'US-CA',
+      policyOverrides: { overrideId: 'OVERTIME_ONLY', shiftPremiums: { mealPeriod: null } },
       entries: [
         {
           id: 'mon',
@@ -588,6 +592,43 @@ describe('Payroll Engine HTTP API (/api/v1)', () => {
     expect(diffBody.policyDecisionDiff[0].ruleId).toBe('NV_WAGE_THRESHOLD_1_5X_MIN_WAGE');
   });
 
+  it('POST /payruns/calculate takes workdays for California premiums, and GET /rules lists the rules', async () => {
+    const payload = {
+      employeeId: 'emp-ca-premium',
+      payPeriod: { startDate: '2026-07-06', endDate: '2026-07-12' },
+      timezone: 'America/Los_Angeles',
+      baseRateMinor: 2000,
+      jurisdictionCode: 'US-CA',
+      entries: [{ id: 'mon', startUtc: '2026-07-06T15:00:00Z', endUtc: '2026-07-06T23:00:00Z', kind: 'WORKED' }],
+      workdays: [
+        { date: '2026-07-06', missedRestPeriod: true },
+        { date: '2026-07-07', scheduledMinutes: 480 },
+      ],
+    };
+    const res = await app.inject({ method: 'POST', url: '/api/v1/payruns/calculate', payload });
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.totalsByCategory).toMatchObject({
+      MEAL_PERIOD_PREMIUM: { minutes: 60, amountMinor: 2000 },
+      REST_PERIOD_PREMIUM: { minutes: 60, amountMinor: 2000 },
+      REPORTING_TIME_PAY: { minutes: 240, amountMinor: 8000 },
+    });
+    expect(body.grossPay.minorUnits).toBe(28000);
+    expect(body.workweekHours[0]).toMatchObject({ premiumPayMinutes: 360, premiumPayMinor: 12000 });
+
+    const elsewhere = await app.inject({
+      method: 'POST',
+      url: '/api/v1/payruns/calculate',
+      payload: { ...payload, jurisdictionCode: 'US-NV' },
+    });
+    expect(elsewhere.statusCode).toBe(422);
+
+    const rules = (await app.inject({ method: 'GET', url: '/api/v1/rules' })).json().rules;
+    const premiums = (id: string) => rules.find((r: { id: string }) => r.id === id).shiftPremiums;
+    expect(premiums('US-CA').mealPeriod.ruleId).toBe('CA_MEAL_PERIOD_PREMIUM');
+    expect(premiums('US-NV')).toBeUndefined();
+  });
+
   it('GET /rules lists minimum wage and consecutive-hours rules', async () => {
     const res = await app.inject({ method: 'GET', url: '/api/v1/rules' });
     expect(res.statusCode).toBe(200);
@@ -603,6 +644,7 @@ describe('Payroll Engine HTTP API (/api/v1)', () => {
       timezone: 'America/Los_Angeles',
       baseRateMinor: 1500,
       jurisdictionCode: 'US-CA',
+      workdays: [{ date: '2026-07-06', mealPeriod: 'PROVIDED' }],
       entries: [
         { id: 'mon', startUtc: '2026-07-06T15:00:00Z', endUtc: '2026-07-06T23:00:00Z', kind: 'WORKED' },
       ],

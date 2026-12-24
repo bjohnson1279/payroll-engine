@@ -75,6 +75,12 @@ export interface WorkweekHours {
    * in the week, in minor units. A later bonus overtime true-up for the week is offset by it.
    */
   readonly unusedHolidayCreditMinor?: number;
+  /**
+   * Meal, rest and reporting-time premium hours of the week, in minutes, and what was paid for
+   * them. They are paid at the regular rate, so a later bonus earned in the week raises them.
+   */
+  readonly premiumPayMinutes?: number;
+  readonly premiumPayMinor?: number;
 }
 
 export function overtimeMinutesOf(week: WorkweekHours): number {
@@ -124,6 +130,16 @@ export function validateWorkweekHours(week: WorkweekHours, label: string): void 
   ) {
     throw new DomainValidationError(
       `${label} ${week.workweekKey} unusedHolidayCreditMinor must be a non-negative integer`,
+    );
+  }
+  if ((week.premiumPayMinutes ?? 0) < 0 || (week.premiumPayMinor ?? 0) < 0) {
+    throw new DomainValidationError(
+      `${label} ${week.workweekKey} premiumPayMinutes and premiumPayMinor must not be negative`,
+    );
+  }
+  if ((week.premiumPayMinutes === undefined) !== (week.premiumPayMinor === undefined)) {
+    throw new DomainValidationError(
+      `${label} ${week.workweekKey} must give premiumPayMinutes and premiumPayMinor together`,
     );
   }
   if (overtimeMinutesOf(week) > week.workedMinutes) {

@@ -84,6 +84,8 @@ export class AdditionalEarningsCalculator {
     timecard: Timecard,
     policy: PolicyConfig,
     slices: readonly ClassifiedSlice[],
+    /** Workweeks this pay run covers even without recorded hours. */
+    salariedWeeks: readonly string[] = [],
   ): AdditionalEarningsResult {
     const items: AdditionalEarningPayItem[] = [];
     const auditEntries: Omit<AuditEntry, 'sequence'>[] = [];
@@ -100,7 +102,7 @@ export class AdditionalEarningsCalculator {
     };
 
     const workedSlices = slices.filter(isPaidWork);
-    const workedMinutes = new Map<string, number>();
+    const workedMinutes = new Map<string, number>(salariedWeeks.map((key) => [key, 0]));
     for (const w of timecard.priorWorkweeks) workedMinutes.set(w.workweekKey, w.workedMinutes);
     for (const s of workedSlices) {
       workedMinutes.set(s.workweekKey, (workedMinutes.get(s.workweekKey) ?? 0) + s.minutes);

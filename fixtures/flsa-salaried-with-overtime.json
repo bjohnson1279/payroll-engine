@@ -1,0 +1,40 @@
+{
+  "name": "flsa-salaried-with-overtime",
+  "description": "US-FLSA: $2,000.00 biweekly salary for 40h a week, earning overtime; 45h in the first week, one unpaid day in the second",
+  "input": {
+    "timecardId": "tc-fixture-flsa-salary-1",
+    "employeeId": "emp-fixture-flsa-3",
+    "payPeriod": { "startDate": "2026-07-06", "endDate": "2026-07-19" },
+    "timezone": "America/New_York",
+    "jurisdictionCode": "US-FLSA",
+    "salary": {
+      "amountMinor": 200000,
+      "payFrequency": "BIWEEKLY",
+      "exemption": "NONE",
+      "unpaidAbsences": [{ "date": "2026-07-17", "reason": "PERSONAL" }]
+    },
+    "entries": [
+      { "id": "2026-07-06", "startUtc": "2026-07-06T13:00:00Z", "endUtc": "2026-07-06T22:00:00Z", "kind": "WORKED" },
+      { "id": "2026-07-07", "startUtc": "2026-07-07T13:00:00Z", "endUtc": "2026-07-07T22:00:00Z", "kind": "WORKED" },
+      { "id": "2026-07-08", "startUtc": "2026-07-08T13:00:00Z", "endUtc": "2026-07-08T22:00:00Z", "kind": "WORKED" },
+      { "id": "2026-07-09", "startUtc": "2026-07-09T13:00:00Z", "endUtc": "2026-07-09T22:00:00Z", "kind": "WORKED" },
+      { "id": "2026-07-10", "startUtc": "2026-07-10T13:00:00Z", "endUtc": "2026-07-10T22:00:00Z", "kind": "WORKED" },
+      { "id": "2026-07-13", "startUtc": "2026-07-13T13:00:00Z", "endUtc": "2026-07-13T21:00:00Z", "kind": "WORKED" },
+      { "id": "2026-07-14", "startUtc": "2026-07-14T13:00:00Z", "endUtc": "2026-07-14T21:00:00Z", "kind": "WORKED" },
+      { "id": "2026-07-15", "startUtc": "2026-07-15T13:00:00Z", "endUtc": "2026-07-15T21:00:00Z", "kind": "WORKED" },
+      { "id": "2026-07-16", "startUtc": "2026-07-16T13:00:00Z", "endUtc": "2026-07-16T21:00:00Z", "kind": "WORKED" }
+    ]
+  },
+  "expected": {
+    "grossPayMinor": 198750,
+    "totalWorkedMinutes": 4620,
+    "totalUnworkedHolidayMinutes": 0,
+    "totalsByCategory": {
+      "SALARY": { "minutes": 0, "amountMinor": 200000 },
+      "SALARY_DEDUCTION": { "minutes": 480, "amountMinor": -20000 },
+      "REGULAR": { "minutes": 4320, "amountMinor": 0 },
+      "OVERTIME_WEEKLY": { "minutes": 300, "amountMinor": 18750 }
+    },
+    "requiredRuleIds": ["FLSA_778_113_SALARY_REGULAR_RATE", "SALARY_UNPAID_ABSENCE"]
+  }
+}

@@ -1,6 +1,6 @@
 # Payroll Engine
 
-Deterministic, auditable hourly payroll and overtime calculation engine built with TypeScript, Domain-Driven Design (DDD), Fastify, Zod, and OpenAPI/Swagger.
+Deterministic, auditable hourly and salaried payroll and overtime calculation engine built with TypeScript, Domain-Driven Design (DDD), Fastify, Zod, and OpenAPI/Swagger.
 
 > **Legal Disclaimer:** The jurisdiction rule presets (`US-FLSA`, `US-CA`, `US-NV`, `US-AK`, `US-CO`, `PR`) and holiday policies in this repository are **illustrative, configurable engineering models** and do **not** constitute legal, tax, or payroll compliance advice. Always verify policy configurations with qualified counsel before production use. See [COMPLIANCE_NOTES.md](./COMPLIANCE_NOTES.md) for details.
 
@@ -12,7 +12,7 @@ Deterministic, auditable hourly payroll and overtime calculation engine built wi
 - **Holiday Policies:**
   - Unworked holiday pay (`UNWORKED_HOLIDAY`) is excluded from overtime hour thresholds and regular-rate OT base by default (configurable).
   - Worked holiday premiums support explicit `NON_PYRAMIDING`, `OFFSET_WEEKLY_OT` (FLSA §7(e)(6)/§7(h) style negative `HOLIDAY_CREDIT_OFFSET` line capped at weekly OT premium owed), and `STACK` modes.
-- **Input Safeguards:** Worked hours below the jurisdiction or local minimum wage, overlapping worked/PTO/holiday intervals, and single intervals over 24h (configurable via `maxIntervalMinutes`) are rejected with `422` instead of being paid.
+- **Input Safeguards:** Worked hours below the jurisdiction or local minimum wage, exempt salaries below the jurisdiction's minimum or reduced in ways the law does not allow, overlapping worked/PTO/holiday intervals, and single intervals over 24h (configurable via `maxIntervalMinutes`) are rejected with `422` instead of being paid.
 - **Determinism & Auditability:** Recalculating the same inputs (regardless of entry ordering) produces byte-for-byte identical `PayStatement`s, and every pay line links to an `AuditEntry` explaining the rule, hours, multiplier, and credit/rounding decision.
 
 ## Architecture
@@ -267,6 +267,31 @@ Pass other pay in `additionalEarnings`. It is paid on its own line, and the over
 - **Tip credit:** give the cash wage as the rate and `"tipCreditMinor"` on the entry. Overtime is then figured on the full minimum wage. Rejected in `US-CA`, `US-NV` and `US-AK`, which allow no tip credit, and when the week's tips do not cover it.
 - **Workweek split over two pay periods:** repeat the earlier period's earnings with their original `earnedOn` (up to 7 days before `payPeriod.startDate`), next to `priorPeriodEntries`. They are counted but not paid again.
 - **Paid later or over several weeks:** use `paidOn` and `earnedWorkweekKeys`, with earlier weeks in `priorWorkweeks`, as for a bonus.
+
+#### Salaried employees
+
+Give `salary` instead of an hourly rate. `exemption` is always required, because it decides whether overtime is owed:
+
+```json
+{
+  "payPeriod": { "startDate": "2026-07-06", "endDate": "2026-07-19" },
+  "jurisdictionCode": "US-CA",
+  "salary": {
+    "annualMinor": 9000000,
+    "payFrequency": "BIWEEKLY",
+    "exemption": "EXECUTIVE",
+    "employedFrom": "2026-07-08",
+    "unpaidAbsences": [{ "date": "2026-07-17", "reason": "PERSONAL" }]
+  },
+  "entries": []
+}
+```
+
+- **`"exemption": "NONE"`: earns overtime.** The salary is straight time for `weeklyMinutes` a week (default 2400, 40 hours). Its hourly equivalent prices overtime, holiday premiums, breaks and bonuses under the same rules as an hourly employee's. Worked hours the salary covers appear as `REGULAR` lines of $0.00.
+- **Any other exemption: no overtime.** The salary must meet the jurisdiction's minimum (listed by `GET /rules`) or the pay run is rejected with `422`. Unpaid time needs a `reason` the law allows, generally in full days. **The engine does not check job duties**; deciding that an employee is exempt is up to you. Time entries are optional.
+- Give the salary per pay period (`amountMinor`) or per year (`annualMinor`). The pay period must be a full one; use `employedFrom` and `employedThrough` for someone who starts or leaves within it.
+- Paid leave needs no entry. A `PTO` or `UNWORKED_HOLIDAY` entry records the hours and pays nothing on top of the salary.
+- Replace the minimum salary with `policyOverrides.exemptSalary`, or turn it off with `null`. Rules, sources and limits are in [COMPLIANCE_NOTES.md](./COMPLIANCE_NOTES.md), section 8.
 
 #### City and county minimum wages
 

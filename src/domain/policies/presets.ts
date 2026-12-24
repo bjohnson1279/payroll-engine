@@ -23,6 +23,9 @@ export const US_FLSA_JURISDICTION: JurisdictionPolicy = {
   minimumWage: {
     ruleId: 'FLSA_MINIMUM_WAGE',
     schedule: [{ effectiveDate: '2009-07-24', hourlyMinor: 725 }],
+    // No change is scheduled, so this date only makes sure the rate is confirmed every year.
+    ratesKnownThrough: '2027-12-31',
+    source: 'https://www.dol.gov/agencies/whd/minimum-wage/state',
   },
 };
 
@@ -50,6 +53,8 @@ export const US_CA_JURISDICTION: JurisdictionPolicy = {
   minimumWage: {
     ruleId: 'CA_STATE_MINIMUM_WAGE',
     schedule: [{ effectiveDate: '2025-01-01', hourlyMinor: 1650 }, { effectiveDate: '2026-01-01', hourlyMinor: 1690 }, { effectiveDate: '2027-01-01', hourlyMinor: 1740 }],
+    ratesKnownThrough: '2027-12-31',
+    source: 'https://www.dir.ca.gov/dlse/faq_minimumwage.htm',
   },
   flatSumBonusOvertime: {
     method: 'NON_OVERTIME_HOURS_FULL_MULTIPLIER',
@@ -123,6 +128,9 @@ export const US_NV_JURISDICTION: JurisdictionPolicy = {
   minimumWage: {
     ruleId: 'NV_STATE_MINIMUM_WAGE',
     schedule: [{ effectiveDate: '2024-07-01', hourlyMinor: 1200 }],
+    // No change is scheduled, so this date only makes sure the rate is confirmed every year.
+    ratesKnownThrough: '2027-12-31',
+    source: 'https://labor.nv.gov/uploadedFiles/labornvgov/content/Employer/26.06.29%20Annual%20Bulletin%20-%20Daily%20Overtime.pdf',
   },
 };
 
@@ -144,6 +152,8 @@ export const US_AK_JURISDICTION: JurisdictionPolicy = {
   minimumWage: {
     ruleId: 'AK_STATE_MINIMUM_WAGE',
     schedule: [{ effectiveDate: '2025-07-01', hourlyMinor: 1300 }, { effectiveDate: '2026-07-01', hourlyMinor: 1400 }, { effectiveDate: '2027-07-01', hourlyMinor: 1500 }],
+    ratesKnownThrough: '2027-12-31',
+    source: 'https://labor.alaska.gov/lss/documents/Ballot_Measure_1_FAQ.pdf',
   },
 };
 
@@ -175,6 +185,8 @@ export const US_CO_JURISDICTION: JurisdictionPolicy = {
   minimumWage: {
     ruleId: 'CO_STATE_MINIMUM_WAGE',
     schedule: [{ effectiveDate: '2025-01-01', hourlyMinor: 1481 }, { effectiveDate: '2026-01-01', hourlyMinor: 1516 }, { effectiveDate: '2027-01-01', hourlyMinor: 1571 }],
+    ratesKnownThrough: '2027-12-31',
+    source: 'https://cdle.colorado.gov/sites/g/files/lrnvjt4661/files/adopted_2027_pay_calc_order_7_ccr_1103-14_11.5.2026.pdf',
   },
 };
 
@@ -197,6 +209,9 @@ export const PR_JURISDICTION: JurisdictionPolicy = {
   minimumWage: {
     ruleId: 'PR_MINIMUM_WAGE',
     schedule: [{ effectiveDate: '2024-07-01', hourlyMinor: 1050 }],
+    // No change is scheduled, so this date only makes sure the rate is confirmed every year.
+    ratesKnownThrough: '2027-12-31',
+    source: 'https://bvirtualogp.pr.gov/ogp/Bvirtual/leyesreferencia/PDF/2-ingles/47-2021.pdf',
   },
   consecutiveDayRule: {
     consecutiveDayNumber: 7,

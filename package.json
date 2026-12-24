@@ -10,6 +10,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "cli": "tsx src/infrastructure/cli.ts",
+    "rates:list": "tsx src/infrastructure/ratesCli.ts",
     "server": "tsx src/infrastructure/http/start.ts"
   },
   "dependencies": {

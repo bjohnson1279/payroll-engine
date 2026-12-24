@@ -154,7 +154,7 @@ Pass other pay in `additionalEarnings`. It is paid on its own line, and the over
 
 #### City and county minimum wages
 
-Name the place with `localityCode`, and the higher of its rate and the state's applies. 40 California and 4 Colorado localities are built in; `GET /rules` lists their codes and rates.
+Name the place with `localityCode`, and the higher of its rate and the state's applies. 40 California and 4 Colorado localities are built in; `GET /rules` lists their codes and rates. [docs/wage-rate-check.md](./docs/wage-rate-check.md) describes how new rates are found and added.
 
 ```json
 {

@@ -6,21 +6,27 @@ import type {
 } from '../value-objects/PolicyConfig.js';
 import { DomainValidationError } from '../types.js';
 
-/** Most localities adjust either every January 1 or every July 1. */
-const january = (rate2026: number, rate2027: number, minimumEmployees = 1): LocalMinimumWageTier => ({
-  minimumEmployees,
-  schedule: [
-    { effectiveDate: '2026-01-01', hourlyMinor: rate2026 },
-    { effectiveDate: '2027-01-01', hourlyMinor: rate2027 },
-  ],
-});
-const july = (rate2025: number, rate2026: number): LocalMinimumWageTier => ({
+/** Rates that change once a year on the same date, one per year. Repeat a rate that a year left unchanged. */
+const yearly = (monthDay: string, firstYear: number, rates: readonly number[]): LocalMinimumWageTier => ({
   minimumEmployees: 1,
-  schedule: [
-    { effectiveDate: '2025-07-01', hourlyMinor: rate2025 },
-    { effectiveDate: '2026-07-01', hourlyMinor: rate2026 },
-  ],
+  schedule: rates.map((hourlyMinor, i) => ({ effectiveDate: `${firstYear + i}-${monthDay}`, hourlyMinor })),
 });
+/** Rates from January 1, 2026, and each January 1 after. */
+const january = (...rates: number[]) => yearly('01-01', 2026, rates);
+/** Rates from July 1, 2025, and each July 1 after. */
+const july = (...rates: number[]) => yearly('07-01', 2025, rates);
+const fromEmployees = (minimumEmployees: number, tier: LocalMinimumWageTier): LocalMinimumWageTier => ({
+  ...tier,
+  minimumEmployees,
+});
+
+/** The day before a date's next anniversary, when the locality adjusts again. */
+function dayBeforeAnniversary(date: string): string {
+  const next = new Date(`${date}T00:00:00Z`);
+  next.setUTCFullYear(next.getUTCFullYear() + 1);
+  next.setUTCDate(next.getUTCDate() - 1);
+  return next.toISOString().slice(0, 10);
+}
 
 function locality(
   code: string,
@@ -31,14 +37,13 @@ function locality(
 ): LocalMinimumWage {
   const rulePrefix = code.replace(/^US-/, '').replaceAll('-', '_');
   const tiers = 'schedule' in rates ? [rates] : rates;
-  const adjustsInJuly = tiers[0]!.schedule.at(-1)!.effectiveDate.endsWith('-07-01');
   return {
     code,
     name,
     jurisdictionId: code.slice(0, 5),
     ruleId: `${rulePrefix}_MINIMUM_WAGE`,
     tiers,
-    ratesKnownThrough: adjustsInJuly ? '2027-06-30' : '2027-12-31',
+    ratesKnownThrough: dayBeforeAnniversary(tiers[0]!.schedule.at(-1)!.effectiveDate),
     source,
     ...(tipCreditSchedule
       ? { tipCredit: { ruleId: `${rulePrefix}_TIP_CREDIT`, schedule: tipCreditSchedule } }
@@ -65,7 +70,7 @@ const LOCALITIES: readonly LocalMinimumWage[] = [
     'Hayward',
     [
       january(1690, 1740),
-      january(1779, 1839, 26),
+      fromEmployees(26, january(1779, 1839)),
     ],
     'https://www.hayward-ca.gov/local-minimum-wage',
   ),
@@ -93,8 +98,8 @@ const LOCALITIES: readonly LocalMinimumWage[] = [
     'Novato',
     [
       january(1690, 1740),
-      january(1746, 1797, 26),
-      january(1773, 1825, 100),
+      fromEmployees(26, january(1746, 1797)),
+      fromEmployees(100, january(1773, 1825)),
     ],
     'https://www.novato.gov/business/novato-minimum-wage',
   ),
@@ -118,7 +123,7 @@ const LOCALITIES: readonly LocalMinimumWage[] = [
     'City of Sonoma',
     [
       january(1738, 1797),
-      january(1847, 1910, 26),
+      fromEmployees(26, january(1847, 1910)),
     ],
     'https://www.sonomacity.org/wages/',
   ),

@@ -8,7 +8,8 @@ import {
   type WorkweekHours,
   type WorkweekOvertimeHours,
 } from '../value-objects/Bonus.js';
-import type { PolicyConfig } from '../value-objects/PolicyConfig.js';
+import type { FlatSumBonusOvertimeRule, PolicyConfig } from '../value-objects/PolicyConfig.js';
+import type { WeekEarnings } from './AdditionalEarningsCalculator.js';
 import type { ClassifiedSlice } from './OvertimeClassifier.js';
 
 const OT_CATEGORIES: ReadonlySet<string> = new Set([
@@ -23,16 +24,21 @@ export const FLSA_BONUS_RULE_ID = 'FLSA_778_209_BONUS_REGULAR_RATE';
 export const BONUS_PAYMENT_RULE_ID = 'NONDISCRETIONARY_BONUS_PAYMENT';
 export const PERCENT_OF_EARNINGS_BONUS_RULE_ID = 'FLSA_778_210_PERCENT_OF_TOTAL_EARNINGS';
 export const BONUS_PREMIUM_RULE_ID = 'CA_FERRA_BONUS_IN_PREMIUM_RATE';
+export const EARNINGS_RULE_ID = 'FLSA_778_109_EARNINGS_REGULAR_RATE';
+export const EARNINGS_PREMIUM_RULE_ID = 'CA_FERRA_EARNINGS_IN_PREMIUM_RATE';
 export const BONUS_HOLIDAY_CREDIT_RULE_ID = 'FLSA_7H2_HOLIDAY_CREDIT_VS_BONUS_OVERTIME';
 
-/** One pay line the bonus produces, before rounding. */
+/** One pay line a bonus or additional earnings produce, before rounding. */
 export interface BonusPayItem {
-  readonly bonusId: string;
+  /** Absent when the line comes from additional earnings. */
+  readonly bonusId?: string;
   readonly category: Extract<
     PayCategory,
     | 'NONDISCRETIONARY_BONUS'
     | 'BONUS_OVERTIME_TRUE_UP'
     | 'BONUS_PREMIUM_TRUE_UP'
+    | 'EARNINGS_OVERTIME_TRUE_UP'
+    | 'EARNINGS_PREMIUM_TRUE_UP'
     | 'HOLIDAY_CREDIT_OFFSET'
   >;
   readonly workweekKey: string;
@@ -46,7 +52,7 @@ export interface BonusPayItem {
   readonly ruleId: string;
   /** True when the workweek lies before this pay run (a retroactive true-up). */
   readonly isPriorWorkweek: boolean;
-  /** HOLIDAY_CREDIT_OFFSET and BONUS_PREMIUM_TRUE_UP: the audit explanation. */
+  /** The audit explanation, where the category alone does not give it. */
   readonly explanation?: string;
 }
 
@@ -73,6 +79,39 @@ interface WeekState {
   unusedCreditMinor: number | undefined;
   premiumPayMinor: number | undefined;
   changed: boolean;
+}
+
+/** The part of a shared workweek that the prior pay period covered. */
+export interface CarryInHours {
+  readonly week: WorkweekHours;
+  readonly premiumPayMinutes: number;
+}
+
+export interface AdditionalEarningsInput {
+  readonly weeks: ReadonlyMap<string, WeekEarnings>;
+  readonly carryIn: ReadonlyMap<string, CarryInHours>;
+  /** Local date for the lines of each workweek; prior workweeks use the latest one. */
+  readonly lineDates: ReadonlyMap<string, string>;
+}
+
+interface RateIncrease {
+  readonly useFullMultiplier: boolean;
+  readonly ruleId: string;
+  readonly divisorMinutes: number;
+  readonly rateIncrease: Decimal;
+}
+
+interface AlreadyPaid {
+  readonly overtimeMinor: ReadonlyMap<string, number>;
+  readonly premiumMinor: number;
+}
+
+/** What raised the regular rate: a bonus, or (without bonusId) the week's additional earnings. */
+interface IncreaseSource {
+  readonly label: string;
+  readonly bonusId?: string;
+  readonly paidOn: string;
+  readonly alreadyPaid?: AlreadyPaid;
 }
 
 /** Overtime multiplier a worked slice was paid at, or undefined for straight time. */
@@ -111,6 +150,9 @@ function dollars(minorExact: Decimal): string {
  *
  * Under OFFSET_WEEKLY_OT, worked-holiday premium left unused in a week is credited against
  * the true-up on that week's creditable overtime (FLSA §7(h)(2), 29 CFR §778.202(c)).
+ *
+ * Additional earnings (shift differentials, commissions, piece rates, service charges, tip
+ * credit) raise the regular rate the same way and are applied first, once per workweek.
  *
  * A PERCENT_OF_TOTAL_EARNINGS bonus is computed from each week's straight-time and overtime
  * earnings and owes no true-up (29 CFR §778.210). It is applied after the other bonuses, so
@@ -175,6 +217,7 @@ export class BonusOvertimeCalculator {
     policy: PolicyConfig,
     currentWeeks: readonly WorkweekHours[],
     holidayCreditApplies = false,
+    additional?: AdditionalEarningsInput,
   ): BonusOvertimeResult {
     const items: BonusPayItem[] = [];
     const auditEntries: Omit<AuditEntry, 'sequence'>[] = [];
@@ -205,6 +248,26 @@ export class BonusOvertimeCalculator {
         unusedCreditMinor: week.unusedHolidayCreditMinor,
         changed: false,
       });
+    }
+
+    // Additional earnings are part of the week's ordinary pay, so they come before every bonus.
+    if (additional) {
+      const lastDate = [...additional.lineDates.values()].sort().at(-1);
+      for (const [key, earnings] of [...additional.weeks].sort(([a], [b]) => a.localeCompare(b))) {
+        const state = states.get(key);
+        const paidOn = additional.lineDates.get(key) ?? lastDate;
+        if (!state || paidOn === undefined) continue; // no hours that week: nothing to true up
+        this.applyEarnings(
+          earnings,
+          policy,
+          state,
+          additional.carryIn.get(key),
+          paidOn,
+          holidayCreditApplies,
+          items,
+          auditEntries,
+        );
+      }
     }
 
     // Amount bonuses first, so their true-ups count as overtime pay in a percentage bonus's base.
@@ -311,7 +374,8 @@ export class BonusOvertimeCalculator {
       if (minutes === 0) continue;
       // The percentage raises the regular rate, and so each premium hour, by that percentage.
       const amountExact = new Decimal(state.premiumPayMinor ?? 0).mul(fraction);
-      this.truePremiumPay(bonus, policy, state, amountExact.mul(60).div(minutes), items);
+      const source = { label: `bonus "${bonus.id}"`, bonusId: bonus.id, paidOn: bonus.paidOn };
+      this.truePremiumPay(source, policy, state, amountExact.mul(60).div(minutes), items);
     }
   }
 
@@ -321,7 +385,7 @@ export class BonusOvertimeCalculator {
    * totalEarningsMinor does not change.
    */
   private truePremiumPay(
-    bonus: NondiscretionaryBonus,
+    source: IncreaseSource,
     policy: PolicyConfig,
     state: WeekState,
     rateIncrease: Decimal,
@@ -329,23 +393,28 @@ export class BonusOvertimeCalculator {
   ): void {
     const minutes = state.week.premiumPayMinutes ?? 0;
     if (minutes === 0) return;
-    const amountExact = rateIncrease.mul(minutes).div(60);
+    const alreadyPaid = source.alreadyPaid?.premiumMinor ?? 0;
+    const amountExact = Decimal.max(0, rateIncrease.mul(minutes).div(60).minus(alreadyPaid));
     const { workweekKey } = state.week;
+    state.premiumPayMinor =
+      (state.premiumPayMinor ?? 0) + this.roundMinor(policy, amountExact) + alreadyPaid;
+    state.changed = true;
+    if (alreadyPaid > 0 && amountExact.isZero()) return;
+    const isBonus = source.bonusId !== undefined;
+    const category = isBonus ? 'BONUS_PREMIUM_TRUE_UP' : 'EARNINGS_PREMIUM_TRUE_UP';
     items.push({
-      bonusId: bonus.id,
-      category: 'BONUS_PREMIUM_TRUE_UP',
+      bonusId: source.bonusId,
+      category,
       workweekKey,
-      localDate: bonus.paidOn,
+      localDate: source.paidOn,
       minutes,
       rateMinorExact: rateIncrease,
       multiplier: '1',
       amountMinorExact: amountExact,
-      ruleId: BONUS_PREMIUM_RULE_ID,
+      ruleId: isBonus ? BONUS_PREMIUM_RULE_ID : EARNINGS_PREMIUM_RULE_ID,
       isPriorWorkweek: state.isPrior,
-      explanation: `BONUS_PREMIUM_TRUE_UP "${bonus.id}"${state.isPrior ? ' (prior workweek)' : ''}: ${minutes / 60}h of meal, rest and reporting-time premiums in workweek ${workweekKey} x bonus regular-rate increase $${dollars(rateIncrease)}/hr = $${dollars(amountExact)}`,
+      explanation: `${category}${isBonus ? ` "${source.bonusId}"` : ''}${state.isPrior ? ' (prior workweek)' : ''}: ${minutes / 60}h of meal, rest and reporting-time premiums in workweek ${workweekKey} x ${isBonus ? 'bonus' : 'additional-earnings'} regular-rate increase $${dollars(rateIncrease)}/hr${alreadyPaid > 0 ? ` less $${dollars(new Decimal(alreadyPaid))} paid in the prior pay period` : ''} = $${dollars(amountExact)}`,
     });
-    state.premiumPayMinor = (state.premiumPayMinor ?? 0) + this.roundMinor(policy, amountExact);
-    state.changed = true;
   }
 
   private calculateAmountBonus(
@@ -387,20 +456,13 @@ export class BonusOvertimeCalculator {
         allocation === 'EQUAL_PER_WEEK'
           ? amountMinor.div(weeks.length)
           : amountMinor.mul(week.workedMinutes).div(totalWorkedMinutes);
+      const increase = this.rateIncreaseOf(week, allocatedMinor, flatSumRule);
+      const { ruleId, useFullMultiplier, divisorMinutes, rateIncrease } = increase;
       const overtimeMinutes = overtimeMinutesOf(week);
-      const straightMinutes = week.workedMinutes - overtimeMinutes;
-
-      // California flat-sum method needs straight-time hours to divide by; with none, fall
-      // back to the FLSA method rather than divide by zero.
-      const useFullMultiplier = flatSumRule !== undefined && straightMinutes > 0;
-      const ruleId = useFullMultiplier ? flatSumRule.ruleId : FLSA_BONUS_RULE_ID;
-      const divisorMinutes = useFullMultiplier ? straightMinutes : week.workedMinutes;
-      const rateIncrease =
-        divisorMinutes > 0 ? allocatedMinor.div(new Decimal(divisorMinutes).div(60)) : new Decimal(0);
 
       const when = isPrior ? 'prior workweek (true-up)' : 'workweek';
       const divisorText = useFullMultiplier
-        ? `${straightMinutes / 60}h non-overtime`
+        ? `${divisorMinutes / 60}h non-overtime`
         : `${week.workedMinutes / 60}h worked`;
       auditEntries.push({
         ruleId,
@@ -424,35 +486,178 @@ export class BonusOvertimeCalculator {
         },
       });
 
-      if (divisorMinutes === 0) continue;
-      for (const ot of week.overtime) {
-        if (ot.minutes === 0) continue;
-        const factor = this.factorFor(ot, useFullMultiplier);
-        const amountExact = rateIncrease.mul(ot.minutes).div(60).mul(factor);
-        items.push({
-          bonusId: bonus.id,
-          category: 'BONUS_OVERTIME_TRUE_UP',
-          workweekKey: week.workweekKey,
-          localDate: bonus.paidOn,
-          minutes: ot.minutes,
-          rateMinorExact: rateIncrease,
-          multiplier: factor.toString(),
-          amountMinorExact: amountExact,
-          ruleId,
-          isPriorWorkweek: isPrior,
-        });
-        // The true-up is overtime pay: it belongs in the week's earnings.
-        if (state.earningsMinor !== undefined) {
-          state.earningsMinor += this.roundMinor(policy, amountExact);
-        }
-        state.changed = true;
-      }
+      this.applyRateIncrease(
+        { label: `bonus "${bonus.id}"`, bonusId: bonus.id, paidOn: bonus.paidOn },
+        policy,
+        state,
+        increase,
+        holidayCreditApplies,
+        items,
+        auditEntries,
+      );
+    }
+  }
 
-      this.truePremiumPay(bonus, policy, state, rateIncrease, items);
+  /** How far pay of `includedMinor` raises a workweek's regular rate, and by which method. */
+  private rateIncreaseOf(
+    week: WorkweekHours,
+    includedMinor: Decimal,
+    flatSumRule: FlatSumBonusOvertimeRule | undefined,
+    variableRuleId = FLSA_BONUS_RULE_ID,
+  ): RateIncrease {
+    const straightMinutes = week.workedMinutes - overtimeMinutesOf(week);
+    // California flat-sum method needs straight-time hours to divide by; with none, fall
+    // back to the FLSA method rather than divide by zero.
+    const useFullMultiplier = flatSumRule !== undefined && straightMinutes > 0;
+    const divisorMinutes = useFullMultiplier ? straightMinutes : week.workedMinutes;
+    return {
+      useFullMultiplier,
+      ruleId: useFullMultiplier ? flatSumRule.ruleId : variableRuleId,
+      divisorMinutes,
+      rateIncrease:
+        divisorMinutes > 0 ? includedMinor.div(new Decimal(divisorMinutes).div(60)) : new Decimal(0),
+    };
+  }
 
-      if (holidayCreditApplies) {
-        this.creditHolidayPremium(bonus, policy, state, rateIncrease, useFullMultiplier, ruleId, items, auditEntries);
+  /**
+   * Counts additional earnings in the week's regular rate, before any bonus. In a workweek
+   * shared with the prior pay period, the overtime and premiums due for the whole week are
+   * reduced by what that period already paid on the earnings it knew of, never below zero.
+   */
+  private applyEarnings(
+    earnings: WeekEarnings,
+    policy: PolicyConfig,
+    state: WeekState,
+    carryIn: CarryInHours | undefined,
+    paidOn: string,
+    holidayCreditApplies: boolean,
+    items: BonusPayItem[],
+    auditEntries: Omit<AuditEntry, 'sequence'>[],
+  ): void {
+    const { week } = state;
+    if (state.earningsMinor !== undefined && !earnings.paidMinor.isZero()) {
+      state.earningsMinor += earnings.paidMinor.toNumber();
+      state.changed = true;
+    }
+    for (const kind of ['variable', 'flat'] as const) {
+      const included = earnings.included[kind];
+      if (included.isZero()) continue;
+      const rule = kind === 'flat' ? policy.jurisdiction.flatSumBonusOvertime : undefined;
+      const increase = this.rateIncreaseOf(week, included, rule, EARNINGS_RULE_ID);
+      const { ruleId, useFullMultiplier, divisorMinutes, rateIncrease } = increase;
+      const carried = earnings.carriedIn[kind];
+      auditEntries.push({
+        ruleId,
+        category: 'POLICY_DECISION',
+        workweekKey: week.workweekKey,
+        explanation:
+          divisorMinutes === 0
+            ? `Additional earnings of $${dollars(included)} in workweek ${week.workweekKey}: no hours worked, so no overtime is owed on them.`
+            : `Additional earnings of $${dollars(included)} (${kind === 'flat' ? 'fixed per shift' : 'varying with hours or output, and any tip credit'}) in ${state.isPrior ? 'prior workweek' : 'workweek'} ${week.workweekKey} / ${divisorMinutes / 60}h ${useFullMultiplier ? 'non-overtime' : 'worked'} raise the regular rate by $${dollars(rateIncrease)}/hr; ${overtimeMinutesOf(week) / 60}h overtime owes ${useFullMultiplier ? 'the full overtime multiplier' : 'the overtime premium (multiplier - 1)'} on it.` +
+              (carried.isZero() ? '' : ` $${dollars(carried)} of them was counted in the prior pay period, whose payment is deducted.`),
+        metadata: {
+          includedMinorExact: included.toString(),
+          carriedInMinorExact: carried.toString(),
+          divisorMinutes,
+          regularRateIncreaseMinorExact: rateIncrease.toString(),
+          isPriorWorkweek: state.isPrior,
+        },
+      });
+      this.applyRateIncrease(
+        {
+          label: 'additional earnings',
+          paidOn,
+          ...(carryIn && !carried.isZero()
+            ? { alreadyPaid: this.alreadyPaid(carryIn, carried, policy, rule) }
+            : {}),
+        },
+        policy,
+        state,
+        increase,
+        holidayCreditApplies,
+        items,
+        auditEntries,
+      );
+    }
+  }
+
+  private alreadyPaid(
+    carryIn: CarryInHours,
+    carried: Decimal,
+    policy: PolicyConfig,
+    rule: FlatSumBonusOvertimeRule | undefined,
+  ): AlreadyPaid {
+    const { rateIncrease, useFullMultiplier } = this.rateIncreaseOf(carryIn.week, carried, rule);
+    return {
+      overtimeMinor: new Map(
+        carryIn.week.overtime.map((ot) => [
+          ot.multiplier,
+          this.roundMinor(
+            policy,
+            rateIncrease.mul(ot.minutes).div(60).mul(this.factorFor(ot, useFullMultiplier)),
+          ),
+        ]),
+      ),
+      premiumMinor: this.roundMinor(policy, rateIncrease.mul(carryIn.premiumPayMinutes).div(60)),
+    };
+  }
+
+  /** Pays the overtime, premium pay and holiday credit that a regular-rate increase causes. */
+  private applyRateIncrease(
+    source: IncreaseSource,
+    policy: PolicyConfig,
+    state: WeekState,
+    increase: RateIncrease,
+    holidayCreditApplies: boolean,
+    items: BonusPayItem[],
+    auditEntries: Omit<AuditEntry, 'sequence'>[],
+  ): void {
+    const { week } = state;
+    const { useFullMultiplier, ruleId, divisorMinutes, rateIncrease } = increase;
+    if (divisorMinutes === 0) return;
+    let trueUpMinor = 0;
+    let alreadyPaidMinor = 0;
+    for (const ot of week.overtime) {
+      if (ot.minutes === 0) continue;
+      const factor = this.factorFor(ot, useFullMultiplier);
+      const wholeExact = rateIncrease.mul(ot.minutes).div(60).mul(factor);
+      const alreadyPaid = source.alreadyPaid?.overtimeMinor.get(ot.multiplier) ?? 0;
+      const amountExact = Decimal.max(0, wholeExact.minus(alreadyPaid));
+      alreadyPaidMinor += alreadyPaid;
+      trueUpMinor += this.roundMinor(policy, amountExact);
+      // The true-up is overtime pay: it belongs in the week's earnings.
+      if (state.earningsMinor !== undefined) {
+        state.earningsMinor += this.roundMinor(policy, amountExact) + alreadyPaid;
       }
+      state.changed = true;
+      if (alreadyPaid > 0 && amountExact.isZero()) continue;
+      items.push({
+        bonusId: source.bonusId,
+        category: source.bonusId === undefined ? 'EARNINGS_OVERTIME_TRUE_UP' : 'BONUS_OVERTIME_TRUE_UP',
+        workweekKey: week.workweekKey,
+        localDate: source.paidOn,
+        minutes: ot.minutes,
+        rateMinorExact: rateIncrease,
+        multiplier: factor.toString(),
+        amountMinorExact: amountExact,
+        ruleId,
+        isPriorWorkweek: state.isPrior,
+        ...(source.bonusId === undefined
+          ? {
+              explanation: `EARNINGS_OVERTIME_TRUE_UP${state.isPrior ? ' (prior workweek)' : ''}: ${ot.minutes / 60}h overtime in workweek ${week.workweekKey} x additional-earnings regular-rate increase $${dollars(rateIncrease)}/hr x ${factor.toString()}${alreadyPaid > 0 ? ` less $${dollars(new Decimal(alreadyPaid))} paid in the prior pay period` : ''} = $${dollars(amountExact)}`,
+            }
+          : {}),
+      });
+    }
+
+    this.truePremiumPay(source, policy, state, rateIncrease, items);
+
+    if (holidayCreditApplies) {
+      // Premium the prior pay period may have credited against its own true-up is not used again.
+      if (alreadyPaidMinor > 0 && state.unusedCreditMinor !== undefined) {
+        state.unusedCreditMinor = Math.max(0, state.unusedCreditMinor - alreadyPaidMinor);
+      }
+      this.creditHolidayPremium(source, policy, state, increase, trueUpMinor, items, auditEntries);
     }
   }
 
@@ -462,16 +667,16 @@ export class BonusOvertimeCalculator {
    * true-up on creditable hours, rounded down, so overtime owed is never under-paid.
    */
   private creditHolidayPremium(
-    bonus: NondiscretionaryBonus,
+    source: IncreaseSource,
     policy: PolicyConfig,
     state: WeekState,
-    rateIncrease: Decimal,
-    useFullMultiplier: boolean,
-    trueUpRuleId: string,
+    increase: RateIncrease,
+    trueUpMinor: number,
     items: BonusPayItem[],
     auditEntries: Omit<AuditEntry, 'sequence'>[],
   ): void {
     const { week } = state;
+    const { rateIncrease, useFullMultiplier, ruleId: trueUpRuleId } = increase;
     const unused = state.unusedCreditMinor ?? 0;
     const creditableMinutes = week.overtime.reduce((s, o) => s + (o.creditableMinutes ?? 0), 0);
     if (unused <= 0 || creditableMinutes === 0 || rateIncrease.lte(0)) return;
@@ -481,8 +686,8 @@ export class BonusOvertimeCalculator {
         ruleId: BONUS_HOLIDAY_CREDIT_RULE_ID,
         category: 'POLICY_DECISION',
         workweekKey: week.workweekKey,
-        explanation: `Bonus "${bonus.id}": $${dollars(new Decimal(unused))} of worked-holiday premium is unused in workweek ${week.workweekKey}, but it is not credited against the ${trueUpRuleId} true-up: holiday premium is credited only against overtime figured by the FLSA method (§7(h)(2)).`,
-        metadata: { bonusId: bonus.id, unusedHolidayCreditMinor: unused },
+        explanation: `${source.label.charAt(0).toUpperCase()}${source.label.slice(1)}: $${dollars(new Decimal(unused))} of worked-holiday premium is unused in workweek ${week.workweekKey}, but it is not credited against the ${trueUpRuleId} true-up: holiday premium is credited only against overtime figured by the FLSA method (§7(h)(2)).`,
+        metadata: { ...(source.bonusId !== undefined ? { bonusId: source.bonusId } : {}), unusedHolidayCreditMinor: unused },
       });
       return;
     }
@@ -495,24 +700,24 @@ export class BonusOvertimeCalculator {
         rateIncrease.mul(minutes).div(60).mul(new Decimal(ot.multiplier).minus(1)),
       );
     }
-    const credit = Math.min(unused, creditableExact.floor().toNumber());
+    const credit = Math.min(unused, creditableExact.floor().toNumber(), trueUpMinor);
     if (credit <= 0) return;
 
     state.unusedCreditMinor = unused - credit;
     state.changed = true;
     const multiplier = policy.holiday.workedHolidayMultiplier;
     items.push({
-      bonusId: bonus.id,
+      bonusId: source.bonusId,
       category: 'HOLIDAY_CREDIT_OFFSET',
       workweekKey: week.workweekKey,
-      localDate: bonus.paidOn,
+      localDate: source.paidOn,
       minutes: creditableMinutes,
       rateMinorExact: rateIncrease,
       multiplier,
       amountMinorExact: new Decimal(-credit),
       ruleId: BONUS_HOLIDAY_CREDIT_RULE_ID,
       isPriorWorkweek: state.isPrior,
-      explanation: `Credited $${dollars(new Decimal(credit))} of unused worked-holiday premium (${multiplier}x) in ${state.isPrior ? 'prior workweek' : 'workweek'} ${week.workweekKey} against bonus "${bonus.id}" overtime true-up on ${creditableMinutes / 60}h creditable overtime ($${dollars(creditableExact)} owed); $${dollars(new Decimal(unused - credit))} of the premium remains unused (FLSA §7(h)(2), 29 CFR 778.202(c)).`,
+      explanation: `Credited $${dollars(new Decimal(credit))} of unused worked-holiday premium (${multiplier}x) in ${state.isPrior ? 'prior workweek' : 'workweek'} ${week.workweekKey} against ${source.label} overtime true-up on ${creditableMinutes / 60}h creditable overtime ($${dollars(creditableExact)} owed); $${dollars(new Decimal(unused - credit))} of the premium remains unused (FLSA §7(h)(2), 29 CFR 778.202(c)).`,
     });
   }
 

@@ -21,7 +21,27 @@ export type PayCategory =
   | 'REST_PERIOD_PREMIUM'
   | 'SPLIT_SHIFT_PREMIUM'
   | 'REPORTING_TIME_PAY'
-  | 'BONUS_PREMIUM_TRUE_UP';
+  | 'BONUS_PREMIUM_TRUE_UP'
+  | 'SHIFT_DIFFERENTIAL'
+  | 'COMMISSION'
+  | 'PIECE_RATE'
+  | 'SERVICE_CHARGE'
+  | 'TIPS'
+  | 'EARNINGS_OVERTIME_TRUE_UP'
+  | 'EARNINGS_PREMIUM_TRUE_UP';
+
+/**
+ * Pay other than hourly wages and bonuses. TIPS are paid out through payroll; CASH_TIPS were
+ * kept by the employee and are only reported, so they produce no pay line. SERVICE_CHARGE is a
+ * mandatory charge the employer passes on: wages, not a tip.
+ */
+export type AdditionalEarningType =
+  | 'SHIFT_DIFFERENTIAL'
+  | 'COMMISSION'
+  | 'PIECE_RATE'
+  | 'SERVICE_CHARGE'
+  | 'TIPS'
+  | 'CASH_TIPS';
 
 /**
  * FLAT_SUM: a fixed amount not tied to output or earnings (attendance, safety, retention).

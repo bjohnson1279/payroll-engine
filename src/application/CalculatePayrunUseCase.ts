@@ -7,6 +7,8 @@ import {
   PayrollEngine,
   Timecard,
   WorkInterval,
+  type AdditionalEarning,
+  type AdditionalEarningType,
   type AuditEntry,
   type BonusAllocationMethod,
   type BonusType,
@@ -30,12 +32,12 @@ import {
 export const ENGINE_VERSION = '1.0.0';
 
 export const RULE_VERSIONS: Readonly<Record<string, string>> = {
-  'US-FLSA': '2026.4',
-  'US-CA': '2026.6',
-  'US-NV': '2026.4',
-  'US-AK': '2026.4',
-  'US-CO': '2026.5',
-  PR: '2026.4',
+  'US-FLSA': '2026.7',
+  'US-CA': '2026.7',
+  'US-NV': '2026.7',
+  'US-AK': '2026.7',
+  'US-CO': '2026.7',
+  PR: '2026.7',
 };
 
 export interface PayPeriodInput {
@@ -57,6 +59,24 @@ export interface PayrunTimeEntryInput {
   readonly kind: WorkIntervalKind;
   readonly rateCode?: string;
   readonly rateMinor?: number;
+  /** Hours paid by piece rate or commission instead of by the hour. */
+  readonly paidByOutput?: boolean;
+  /** Tip credit per hour taken toward minimum wage. */
+  readonly tipCreditMinor?: number;
+}
+
+/** Pay other than hourly wages and bonuses; see AdditionalEarning for the three shapes. */
+export interface AdditionalEarningInput {
+  readonly id: string;
+  readonly type: AdditionalEarningType;
+  readonly amountMinor?: number;
+  readonly earnedOn?: string;
+  readonly paidOn?: string;
+  readonly earnedWorkweekKeys?: readonly string[];
+  readonly allocation?: BonusAllocationMethod;
+  readonly hourlyMinor?: number;
+  readonly entryIds?: readonly string[];
+  readonly description?: string;
 }
 
 export interface BonusInput {
@@ -110,6 +130,12 @@ export interface CalculatePayrunInput {
    * days before payPeriod.startDate describe priorPeriodEntries and are not paid again.
    */
   readonly workdays?: readonly WorkdayInput[];
+  /**
+   * Shift differentials, commissions, piece rates, service charges and tips. An earnedOn date in
+   * the 7 days before payPeriod.startDate means it was paid in the prior period and is given
+   * only for a workweek shared with this one.
+   */
+  readonly additionalEarnings?: readonly AdditionalEarningInput[];
 }
 
 export interface SerializablePayLine {
@@ -217,6 +243,7 @@ export interface RuleCatalogEntry {
   readonly minimumWage?: JurisdictionPolicy['minimumWage'];
   readonly flatSumBonusOvertime?: JurisdictionPolicy['flatSumBonusOvertime'];
   readonly shiftPremiums?: JurisdictionPolicy['shiftPremiums'];
+  readonly tipCredit?: JurisdictionPolicy['tipCredit'];
 }
 
 function serializeWorkweekHours(w: WorkweekHours): SerializableWorkweekHours {
@@ -277,7 +304,7 @@ export class CalculatePayrunUseCase {
   listRules(): readonly RuleCatalogEntry[] {
     return Object.values(JURISDICTION_PRESETS).map((preset) => ({
       id: preset.id,
-      version: RULE_VERSIONS[preset.id] ?? '2026.4',
+      version: RULE_VERSIONS[preset.id] ?? '2026.7',
       name: preset.name,
       dailyWindowMode: preset.dailyWindowMode,
       dailyOvertimeTiers: preset.dailyOvertimeTiers,
@@ -290,6 +317,7 @@ export class CalculatePayrunUseCase {
       minimumWage: preset.minimumWage,
       flatSumBonusOvertime: preset.flatSumBonusOvertime,
       shiftPremiums: preset.shiftPremiums,
+      tipCredit: preset.tipCredit,
     }));
   }
 
@@ -365,6 +393,11 @@ export class CalculatePayrunUseCase {
     }
 
     const toInterval = (entry: PayrunTimeEntryInput): WorkInterval => {
+      if (entry.paidByOutput && (entry.rateMinor !== undefined || entry.rateCode !== undefined)) {
+        throw new DomainValidationError(
+          `Entry "${entry.id}" is paidByOutput, so it must not also have a rate`,
+        );
+      }
       let hourlyRateMinor: number | undefined;
       if (entry.rateMinor !== undefined) {
         hourlyRateMinor = entry.rateMinor;
@@ -385,6 +418,8 @@ export class CalculatePayrunUseCase {
         timezone: entry.timezone ?? input.timezone,
         kind: entry.kind,
         hourlyRateMinor,
+        paidByOutput: entry.paidByOutput,
+        tipCreditMinor: entry.tipCreditMinor,
       });
     };
 
@@ -418,6 +453,27 @@ export class CalculatePayrunUseCase {
       return { ...day, isCarryIn: day.date < startDate };
     });
 
+    const additionalEarnings: AdditionalEarning[] = (input.additionalEarnings ?? []).map((e) => {
+      const { amountMinor, hourlyMinor, ...rest } = e;
+      if (e.paidOn !== undefined && (e.paidOn < startDate || e.paidOn > endDate)) {
+        throw new DomainValidationError(
+          `Additional earning "${e.id}" paidOn ${e.paidOn} is outside payPeriod ${startDate}..${endDate}`,
+        );
+      }
+      if (e.earnedOn !== undefined && (e.earnedOn < carryInEarliest || e.earnedOn > endDate)) {
+        throw new DomainValidationError(
+          `Additional earning "${e.id}" earnedOn ${e.earnedOn} is outside payPeriod ${startDate}..${endDate} and the 7 days before it. ` +
+            'For pay earned in earlier workweeks, give paidOn and earnedWorkweekKeys.',
+        );
+      }
+      return {
+        ...rest,
+        ...(amountMinor !== undefined ? { amount: Money.fromMinorUnits(amountMinor, currency) } : {}),
+        ...(hourlyMinor !== undefined ? { hourly: Money.fromMinorUnits(hourlyMinor, currency) } : {}),
+        isCarryIn: e.earnedOn !== undefined && e.earnedOn < startDate,
+      };
+    });
+
     const timecardId =
       input.timecardId ?? `tc-${input.employeeId}-${input.payPeriod.startDate}`;
 
@@ -431,6 +487,7 @@ export class CalculatePayrunUseCase {
       bonuses,
       priorWorkweeks: input.priorWorkweeks,
       workdays,
+      additionalEarnings,
     });
 
     return this.engine.calculate(timecard, policy);

@@ -9,6 +9,13 @@ export interface WorkIntervalProps {
   readonly kind: WorkIntervalKind;
   /** Optional shift-specific hourly rate in minor units (overrides Timecard.hourlyRate for multi-rate payruns). */
   readonly hourlyRateMinor?: number;
+  /**
+   * These hours are paid by piece rate or commission (AdditionalEarning), not by the hour: they
+   * carry a zero hourly rate, and the week's output earnings must cover minimum wage for them.
+   */
+  readonly paidByOutput?: boolean;
+  /** Tip credit per hour taken toward minimum wage, in minor units (not paid; 29 CFR 531.59). */
+  readonly tipCreditMinor?: number;
 }
 
 export interface LocalDaySegment {
@@ -32,6 +39,8 @@ export class WorkInterval {
   public readonly timezone: string;
   public readonly kind: WorkIntervalKind;
   public readonly hourlyRateMinor?: number;
+  public readonly paidByOutput: boolean;
+  public readonly tipCreditMinor: number;
   private readonly _startMillis: number;
   private readonly _endMillis: number;
 
@@ -41,7 +50,9 @@ export class WorkInterval {
     this.endUtc = props.endUtc;
     this.timezone = props.timezone;
     this.kind = props.kind;
-    this.hourlyRateMinor = props.hourlyRateMinor;
+    this.hourlyRateMinor = props.paidByOutput ? 0 : props.hourlyRateMinor;
+    this.paidByOutput = props.paidByOutput === true;
+    this.tipCreditMinor = props.tipCreditMinor ?? 0;
     this._startMillis = startMillis;
     this._endMillis = endMillis;
   }
@@ -62,6 +73,22 @@ export class WorkInterval {
     ) {
       throw new DomainValidationError(
         `WorkInterval hourlyRateMinor must be a non-negative safe integer, received: ${props.hourlyRateMinor}`,
+      );
+    }
+
+    if (props.paidByOutput) {
+      if (props.kind !== 'WORKED' || props.hourlyRateMinor !== undefined || props.tipCreditMinor !== undefined) {
+        throw new DomainValidationError(
+          `WorkInterval "${props.id}" is paidByOutput: it must be WORKED time with no hourly rate or tip credit`,
+        );
+      }
+    }
+    if (
+      props.tipCreditMinor !== undefined &&
+      (props.kind !== 'WORKED' || !Number.isSafeInteger(props.tipCreditMinor) || props.tipCreditMinor < 0)
+    ) {
+      throw new DomainValidationError(
+        `WorkInterval "${props.id}" tipCreditMinor must be a non-negative integer on WORKED time`,
       );
     }
 

@@ -102,6 +102,13 @@ export interface FlatSumBonusOvertimeRule {
   readonly description?: string;
 }
 
+/** A tip credit toward minimum wage. Absent from a jurisdiction: none is allowed. */
+export interface TipCreditRule {
+  readonly maximumHourlyMinor: number;
+  readonly ruleId: string;
+  readonly description?: string;
+}
+
 export interface MealPeriodRule {
   /** Shortest off-duty gap between worked entries that counts as a meal period. Never rounded. */
   readonly minimumMealMinutes: number;
@@ -161,6 +168,8 @@ export interface StateLocalOverrideHooks {
   readonly minimumWage?: MinimumWageRule | null;
   /** Replace the flat-sum bonus overtime rule, or null to use the FLSA method. */
   readonly flatSumBonusOvertime?: FlatSumBonusOvertimeRule | null;
+  /** Replace the tip credit rule (e.g. a city's own limit), or null to allow none. */
+  readonly tipCredit?: TipCreditRule | null;
   /** Replace single break or shift premium rules, or null (one or all) to turn them off. */
   readonly shiftPremiums?: {
     readonly [K in keyof ShiftPremiumRules]?: ShiftPremiumRules[K] | null;
@@ -184,6 +193,7 @@ export interface JurisdictionPolicy {
   /** Absent: flat-sum bonuses use the FLSA method, like production bonuses. */
   readonly flatSumBonusOvertime?: FlatSumBonusOvertimeRule;
   readonly shiftPremiums?: ShiftPremiumRules;
+  readonly tipCredit?: TipCreditRule;
   readonly appliedOverrides?: readonly string[];
 }
 

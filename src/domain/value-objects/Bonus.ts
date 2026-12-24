@@ -63,9 +63,10 @@ export interface WorkweekHours {
   readonly overtime: readonly WorkweekOvertimeHours[];
   /**
    * Straight-time plus overtime earnings of the workweek in minor units: the base of a
-   * PERCENT_OF_TOTAL_EARNINGS bonus (29 CFR 778.210). Bonus overtime true-ups count as
+   * PERCENT_OF_TOTAL_EARNINGS bonus (29 CFR 778.210). Shift differentials, commissions, piece
+   * rates and service charges count. Bonus overtime true-ups count as
    * overtime pay. Pay left out of the regular rate is left out here too (PTO, unworked holiday
-   * pay unless the policy includes it, worked-holiday premium of 1.5x or more), as are bonus
+   * pay unless the policy includes it, worked-holiday premium of 1.5x or more, tips), as are bonus
    * payments; holiday credit offsets are not deducted. Needed for a percentage bonus earned in
    * the week.
    */

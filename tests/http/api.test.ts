@@ -671,6 +671,68 @@ describe('Payroll Engine HTTP API (/api/v1)', () => {
     expect(overridden.json().grossPay.minorUnits).toBe(12000);
   });
 
+  describe('additional earnings', () => {
+    const payload = (extra: Record<string, unknown>, entry: Record<string, unknown> = {}) => ({
+      employeeId: 'emp-earn',
+      payPeriod: { startDate: '2026-07-06', endDate: '2026-07-12' },
+      timezone: 'America/Los_Angeles',
+      baseRateMinor: 2000,
+      jurisdictionCode: 'US-FLSA',
+      entries: ['06', '07', '08', '09', '10'].map((d) => ({
+        id: `shift-${d}`,
+        startUtc: `2026-07-${d}T15:00:00Z`,
+        endUtc: `2026-07-${String(Number(d) + 1).padStart(2, '0')}T01:00:00Z`,
+        kind: 'WORKED' as const,
+        ...entry,
+      })),
+      ...extra,
+    });
+    const post = (body: unknown) =>
+      app.inject({ method: 'POST', url: '/api/v1/payruns/calculate', payload: body as object });
+
+    it('pays a commission and an hourly differential, and the overtime they add', async () => {
+      const res = await post(
+        payload({
+          additionalEarnings: [
+            { id: 'com', type: 'COMMISSION', amountMinor: 10000, earnedOn: '2026-07-10' },
+            { id: 'night', type: 'SHIFT_DIFFERENTIAL', hourlyMinor: 200, entryIds: ['shift-06', 'shift-07'] },
+          ],
+        }),
+      );
+      expect(res.statusCode).toBe(200);
+      const body = res.json();
+      expect(body.totalsByCategory['EARNINGS_OVERTIME_TRUE_UP']).toEqual({ minutes: 600, amountMinor: 1400 });
+      expect(body.grossPay.minorUnits).toBe(110000 + 10000 + 4000 + 1400);
+      expect(body.workweekHours[0].totalEarningsMinor).toBe(125400);
+    });
+
+    it('accepts paidByOutput and tipCreditMinor entries, and a tip credit override', async () => {
+      const pieces = await post(
+        payload({ additionalEarnings: [{ id: 'p', type: 'PIECE_RATE', amountMinor: 52300, earnedOn: '2026-07-06' }] }, { paidByOutput: true }),
+      );
+      expect(pieces.json().grossPay.minorUnits).toBe(57530);
+      const tipped = {
+        baseRateMinor: 213,
+        additionalEarnings: [{ id: 't', type: 'CASH_TIPS', amountMinor: 30000, earnedOn: '2026-07-06' }],
+      };
+      expect((await post(payload(tipped, { tipCreditMinor: 512 }))).json().grossPay.minorUnits).toBe(14275);
+      const none = await post(
+        payload({ ...tipped, policyOverrides: { overrideId: 'no-credit', tipCredit: null } }, { tipCreditMinor: 512 }),
+      );
+      expect(none.statusCode).toBe(422);
+    });
+
+    it('returns 422 for dates outside the pay period and for output hours that also have a rate', async () => {
+      const earning = { id: 'c', type: 'COMMISSION', amountMinor: 100 };
+      const bodies = [
+        payload({ additionalEarnings: [{ ...earning, earnedOn: '2026-06-28' }] }),
+        payload({ additionalEarnings: [{ ...earning, paidOn: '2026-07-13', earnedWorkweekKeys: ['2026-07-06'] }] }),
+        payload({}, { paidByOutput: true, rateMinor: 2000 }),
+      ];
+      for (const body of bodies) expect((await post(body)).statusCode).toBe(422);
+    });
+  });
+
   describe('nondiscretionary bonus true-up', () => {
     const basePayload = {
       employeeId: 'emp-bonus',

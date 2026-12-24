@@ -68,6 +68,12 @@ export const TimeEntrySchema = z.object({
     .nonnegative()
     .optional()
     .describe('Tip credit per hour taken toward minimum wage. The rate is then the cash wage, and the week\'s tips must cover the credit.'),
+  localityCode: z
+    .string()
+    .min(1)
+    .nullable()
+    .optional()
+    .describe("City or county worked in, instead of the pay run's localityCode; null for none."),
 });
 
 export const AdditionalEarningSchema = z.object({
@@ -296,6 +302,19 @@ export const MinimumWageRuleSchema = z.object({
   description: z.string().optional(),
 });
 
+export const LocalMinimumWageSchema = z.object({
+  code: z.string(),
+  name: z.string(),
+  jurisdictionId: z.string(),
+  ruleId: z.string(),
+  tiers: z
+    .array(z.object({ minimumEmployees: z.number().int(), schedule: MinimumWageRuleSchema.shape.schedule }))
+    .describe('More than one where the rate depends on employerSize.'),
+  tipCredit: MinimumWageRuleSchema.optional().describe("Maximum tip credit, where it differs from the jurisdiction's."),
+  ratesKnownThrough: z.string().describe('Last date before the next scheduled adjustment.'),
+  source: z.string(),
+});
+
 export const AlternativeWorkweekSchema = z.object({
   enabled: z.boolean(),
   dailyStraightTimeLimitMinutes: z.number().int().positive(),
@@ -332,7 +351,7 @@ export const PolicyOverridesSchema = z.object({
   minimumWage: MinimumWageRuleSchema.nullable()
     .optional()
     .describe(
-      'Replace the jurisdiction minimum wage (e.g., a higher local ordinance), or null to disable the check.',
+      'Replace the jurisdiction minimum wage (e.g. for a locality that is not listed), or null to disable the check. The rate of a localityCode still applies where it is higher.',
     ),
   flatSumBonusOvertime: FlatSumBonusOvertimeSchema.nullable()
     .optional()
@@ -382,6 +401,19 @@ export const CalculatePayrunRequestSchema = z
     baseRateDecimal: z.string().regex(DECIMAL_STRING_REGEX).optional(),
     rates: z.array(RateSchema).min(1).optional(),
     jurisdictionCode: z.string().min(1),
+    localityCode: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        'City or county the work was done in, e.g. "US-CA-SAN-FRANCISCO" (GET /rules lists them). Its minimum wage applies where it is higher. Entries may name their own.',
+      ),
+    employerSize: z
+      .number()
+      .int()
+      .positive()
+      .optional()
+      .describe('Total number of employees. Required where the local minimum wage depends on employer size.'),
     policyOverrides: PolicyOverridesSchema.optional(),
     workweek: WorkweekConfigSchema.optional(),
     holiday: HolidayPolicySchema.optional(),
@@ -626,6 +658,7 @@ export const RuleCatalogEntrySchema = z.object({
   flatSumBonusOvertime: FlatSumBonusOvertimeSchema.optional(),
   shiftPremiums: ShiftPremiumRulesSchema.optional(),
   tipCredit: TipCreditRuleSchema.optional(),
+  localMinimumWages: z.array(LocalMinimumWageSchema),
 });
 
 export const RulesResponseSchema = z.object({

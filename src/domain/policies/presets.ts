@@ -2,6 +2,7 @@ import type {
   AlternativeWorkweekConfig,
   HolidayPolicyConfig,
   JurisdictionPolicy,
+  LocalWageConfig,
   PolicyConfig,
   PolicyRuleSet,
   ShiftPremiumRules,
@@ -359,6 +360,7 @@ export function createPolicyConfig(params: {
   roundingMode?: RoundingMode;
   currency?: string;
   overrides?: StateLocalOverrideHooks;
+  localWages?: LocalWageConfig;
 }): PolicyConfig {
   const effectiveJurisdiction = params.overrides
     ? applyJurisdictionOverrides(params.jurisdiction, params.overrides)
@@ -372,8 +374,20 @@ export function createPolicyConfig(params: {
     effectiveCreditMode = params.holiday.creditTowardOvertime ? 'OFFSET_WEEKLY_OT' : 'STACK';
   }
 
+  // A stated tip credit rule is deliberate, so it replaces the localities' own limits too.
+  const localWages =
+    params.localWages && params.overrides?.tipCredit !== undefined
+      ? {
+          ...params.localWages,
+          byCode: new Map(
+            [...params.localWages.byCode].map(([code, rules]) => [code, { ...rules, tipCredit: undefined }]),
+          ),
+        }
+      : params.localWages;
+
   return {
     jurisdiction: effectiveJurisdiction,
+    ...(localWages ? { localWages } : {}),
     workweek: {
       ...DEFAULT_WORKWEEK_CONFIG,
       ...params.workweek,

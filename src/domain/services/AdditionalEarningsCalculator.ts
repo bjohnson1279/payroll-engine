@@ -5,7 +5,7 @@ import { DomainValidationError, type AdditionalEarningType, type PayCategory } f
 import { OUTPUT_TYPES, TIP_TYPES, type AdditionalEarning } from '../value-objects/AdditionalEarning.js';
 import type { AuditEntry } from '../value-objects/AuditEntry.js';
 import type { PolicyConfig } from '../value-objects/PolicyConfig.js';
-import { minimumWageOn } from './minimumWage.js';
+import { applicableMinimumWage, applicableTipCredit } from './minimumWage.js';
 import type { ClassifiedSlice } from './OvertimeClassifier.js';
 import { resolveWorkweekKey } from './WorkdaySegmenter.js';
 
@@ -268,14 +268,15 @@ export class AdditionalEarningsCalculator {
     totalsOf: (key: string) => WeekTotals,
     auditEntries: Omit<AuditEntry, 'sequence'>[],
   ): void {
-    const rule = policy.jurisdiction.tipCredit;
+    const intervals = new Map(timecard.intervals.map((i) => [i.id, i]));
     const credits = new Map(
       timecard.intervals.filter((i) => i.tipCreditMinor > 0).map((i) => [i.id, i.tipCreditMinor]),
     );
-    const byWeek = new Map<string, { credit: Decimal; carried: Decimal }>();
+    const byWeek = new Map<string, { credit: Decimal; carried: Decimal; ruleId: string }>();
     for (const s of workedSlices) {
       const hourly = credits.get(s.sourceIntervalId);
       if (hourly === undefined) continue;
+      const rule = applicableTipCredit(policy, intervals.get(s.sourceIntervalId), s.localDate);
       if (!rule) {
         throw new DomainValidationError(
           `Entry "${s.sourceIntervalId}" takes a tip credit, but ${policy.jurisdiction.id} has no tip credit: pay at least the full minimum wage`,
@@ -283,26 +284,26 @@ export class AdditionalEarningsCalculator {
       }
       if (hourly > rule.maximumHourlyMinor) {
         throw new DomainValidationError(
-          `Entry "${s.sourceIntervalId}" takes a tip credit of $${dollars(hourly)}/hr, more than the ${policy.jurisdiction.id} maximum of $${dollars(rule.maximumHourlyMinor)}/hr [${rule.ruleId}]`,
+          `Entry "${s.sourceIntervalId}" takes a tip credit of $${dollars(hourly)}/hr, more than the ${rule.place} maximum of $${dollars(rule.maximumHourlyMinor)}/hr [${rule.ruleId}]`,
         );
       }
-      const w = byWeek.get(s.workweekKey) ?? { credit: new Decimal(0), carried: new Decimal(0) };
+      const w = byWeek.get(s.workweekKey) ?? { credit: new Decimal(0), carried: new Decimal(0), ruleId: rule.ruleId };
       const amount = new Decimal(hourly).mul(s.minutes).div(60);
       w.credit = w.credit.add(amount);
       if (timecard.carryInIntervalIds.has(s.sourceIntervalId)) w.carried = w.carried.add(amount);
       byWeek.set(s.workweekKey, w);
     }
-    for (const [workweekKey, { credit, carried }] of byWeek) {
+    for (const [workweekKey, { credit, carried, ruleId }] of byWeek) {
       const totals = totalsOf(workweekKey);
       if (totals.tips.lt(credit)) {
         throw new DomainValidationError(
-          `Workweek ${workweekKey} takes $${dollars(credit)} of tip credit, but only $${dollars(totals.tips)} of tips are reported: the employer must pay the difference in wages [${rule!.ruleId}]`,
+          `Workweek ${workweekKey} takes $${dollars(credit)} of tip credit, but only $${dollars(totals.tips)} of tips are reported: the employer must pay the difference in wages [${ruleId}]`,
         );
       }
       totals.variable = totals.variable.add(credit);
       totals.carriedVariable = totals.carriedVariable.add(carried);
       auditEntries.push({
-        ruleId: rule!.ruleId,
+        ruleId,
         category: 'POLICY_DECISION',
         workweekKey,
         explanation: `Tip credit of $${dollars(credit)} in workweek ${workweekKey} is covered by $${dollars(totals.tips)} of tips and counts in the regular rate, but is not paid (29 CFR 531.60).`,
@@ -318,19 +319,32 @@ export class AdditionalEarningsCalculator {
     workedSlices: readonly ClassifiedSlice[],
     weeks: ReadonlyMap<string, WeekTotals>,
   ): void {
-    const outputIds = new Set(timecard.intervals.filter((i) => i.paidByOutput).map((i) => i.id));
-    const rule = policy.jurisdiction.minimumWage;
-    const required = new Map<string, { minor: Decimal; minutes: number; paidHere: boolean }>();
+    const outputIntervals = new Map(timecard.intervals.filter((i) => i.paidByOutput).map((i) => [i.id, i]));
+    const required = new Map<
+      string,
+      { minor: Decimal; minutes: number; paidHere: boolean; places: Set<string>; ruleIds: Set<string> }
+    >();
     for (const s of workedSlices) {
-      if (!outputIds.has(s.sourceIntervalId)) continue;
+      const interval = outputIntervals.get(s.sourceIntervalId);
+      if (!interval) continue;
       if (s.category === 'HOLIDAY_WORKED' && new Decimal(policy.holiday.workedHolidayMultiplier).gt(1)) {
         throw new DomainValidationError(
           `Entry "${s.sourceIntervalId}" is paidByOutput on holiday ${s.localDate}, but a holiday premium needs an hourly rate: pay those hours by the hour, or leave the date out of holidayDates`,
         );
       }
-      const r = required.get(s.workweekKey) ?? { minor: new Decimal(0), minutes: 0, paidHere: false };
-      const minimum = (rule && minimumWageOn(rule, s.localDate)) ?? 0;
-      r.minor = r.minor.add(new Decimal(minimum).mul(s.minutes).div(60));
+      const r = required.get(s.workweekKey) ?? {
+        minor: new Decimal(0),
+        minutes: 0,
+        paidHere: false,
+        places: new Set<string>(),
+        ruleIds: new Set<string>(),
+      };
+      const minimum = applicableMinimumWage(policy, interval, s.localDate);
+      if (minimum) {
+        r.places.add(minimum.place);
+        r.ruleIds.add(minimum.ruleId);
+      }
+      r.minor = r.minor.add(new Decimal(minimum?.hourlyMinor ?? 0).mul(s.minutes).div(60));
       r.minutes += s.minutes;
       r.paidHere ||= !timecard.carryInIntervalIds.has(s.sourceIntervalId);
       required.set(s.workweekKey, r);
@@ -345,7 +359,7 @@ export class AdditionalEarningsCalculator {
       }
       if (paid.lt(r.minor)) {
         throw new DomainValidationError(
-          `Workweek ${workweekKey} pays $${dollars(paid)} for ${r.minutes / 60}h paid by output, below the ${policy.jurisdiction.id} minimum wage of $${dollars(r.minor)} for those hours [${rule!.ruleId}]`,
+          `Workweek ${workweekKey} pays $${dollars(paid)} for ${r.minutes / 60}h paid by output, below the ${[...r.places].join(' and ')} minimum wage of $${dollars(r.minor)} for those hours [${[...r.ruleIds].join(', ')}]`,
         );
       }
     }

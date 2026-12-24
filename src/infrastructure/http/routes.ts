@@ -73,6 +73,13 @@ export function registerV1Routes(
           minimumWage: rule.minimumWage
             ? { ...rule.minimumWage, schedule: [...rule.minimumWage.schedule] }
             : undefined,
+          localMinimumWages: rule.localMinimumWages.map((local) => ({
+            ...local,
+            tiers: local.tiers.map((tier) => ({ ...tier, schedule: [...tier.schedule] })),
+            tipCredit: local.tipCredit
+              ? { ...local.tipCredit, schedule: [...local.tipCredit.schedule] }
+              : undefined,
+          })),
           shiftPremiums: rule.shiftPremiums
             ? {
                 ...rule.shiftPremiums,

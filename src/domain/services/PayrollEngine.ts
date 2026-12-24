@@ -13,14 +13,14 @@ import type {
 import type { Timecard } from '../entities/Timecard.js';
 import type { AuditEntry } from '../value-objects/AuditEntry.js';
 import { Money } from '../value-objects/Money.js';
-import type { MinimumWageRule, PolicyConfig } from '../value-objects/PolicyConfig.js';
+import type { LocalWageRules, MinimumWageRule, PolicyConfig } from '../value-objects/PolicyConfig.js';
 import { DomainValidationError } from '../types.js';
 import { AdditionalEarningsCalculator } from './AdditionalEarningsCalculator.js';
 import { BonusOvertimeCalculator, type CarryInHours } from './BonusOvertimeCalculator.js';
 import { HolidayCreditResolver } from './HolidayCreditResolver.js';
 import type { WorkweekHours } from '../value-objects/Bonus.js';
 import { OvertimeClassifier } from './OvertimeClassifier.js';
-import { minimumWageOn } from './minimumWage.js';
+import { applicableMinimumWage, localWageRulesFor, minimumWageOn } from './minimumWage.js';
 import { ShiftPremiumCalculator } from './ShiftPremiumCalculator.js';
 
 function formatHours(minutes: number): string {
@@ -159,10 +159,10 @@ export class PayrollEngine {
   }
 
   /**
-   * Rejects a payrun when any worked hour is paid below the jurisdiction minimum wage in
-   * effect on that date. Checked per hour (not averaged across the workweek), which is the
-   * stricter state-law standard. A tip credit counts toward it; hours paid by output are
-   * checked per workweek by AdditionalEarningsCalculator.
+   * Rejects a payrun when any worked hour is paid below the jurisdiction or local minimum
+   * wage, whichever is higher, in effect on that date. Checked per hour (not averaged across
+   * the workweek), which is the stricter state-law standard. A tip credit counts toward it;
+   * hours paid by output are checked per workweek by AdditionalEarningsCalculator.
    */
   private assertMinimumWage(
     slices: readonly {
@@ -174,24 +174,66 @@ export class PayrollEngine {
     timecard: Timecard,
     policy: PolicyConfig,
   ): void {
-    const rule = policy.jurisdiction.minimumWage;
-    if (!rule) return;
     const intervals = new Map(timecard.intervals.map((i) => [i.id, i]));
     for (const slice of slices) {
       if (slice.category === 'HOLIDAY_UNWORKED' || slice.category === 'PTO') continue;
       if (timecard.carryInIntervalIds.has(slice.sourceIntervalId)) continue;
       const interval = intervals.get(slice.sourceIntervalId);
       if (interval?.paidByOutput) continue;
-      const minimum = PayrollEngine.minimumWageOn(rule, slice.localDate);
+      const minimum = applicableMinimumWage(policy, interval, slice.localDate);
       if (minimum === undefined) continue;
       const rate = slice.hourlyRateMinor ?? timecard.hourlyRate.minorUnits;
       const tipCredit = interval?.tipCreditMinor ?? 0;
-      if (rate + tipCredit < minimum) {
+      if (rate + tipCredit < minimum.hourlyMinor) {
         throw new DomainValidationError(
-          `Entry "${slice.sourceIntervalId}" on ${slice.localDate} is paid $${(rate / 100).toFixed(2)}/hr${tipCredit > 0 ? ` plus $${(tipCredit / 100).toFixed(2)}/hr tip credit` : ''}, below the ${policy.jurisdiction.id} minimum wage of $${(minimum / 100).toFixed(2)}/hr [${rule.ruleId}]`,
+          `Entry "${slice.sourceIntervalId}" on ${slice.localDate} is paid $${(rate / 100).toFixed(2)}/hr${tipCredit > 0 ? ` plus $${(tipCredit / 100).toFixed(2)}/hr tip credit` : ''}, below the ${minimum.place} minimum wage of $${(minimum.hourlyMinor / 100).toFixed(2)}/hr [${minimum.ruleId}]`,
         );
       }
     }
+  }
+
+  /** One audit entry per city or county worked in, and a warning for dates outside its known rates. */
+  private localityAuditEntries(
+    slices: readonly { sourceIntervalId: string; localDate: string; category: string }[],
+    timecard: Timecard,
+    policy: PolicyConfig,
+  ): Omit<AuditEntry, 'sequence'>[] {
+    const intervals = new Map(timecard.intervals.map((i) => [i.id, i]));
+    const datesByLocality = new Map<LocalWageRules, Set<string>>();
+    for (const slice of slices) {
+      if (slice.category === 'HOLIDAY_UNWORKED' || slice.category === 'PTO') continue;
+      if (timecard.carryInIntervalIds.has(slice.sourceIntervalId)) continue;
+      const local = localWageRulesFor(policy, intervals.get(slice.sourceIntervalId));
+      if (!local) continue;
+      const dates = datesByLocality.get(local) ?? new Set<string>();
+      datesByLocality.set(local, dates.add(slice.localDate));
+    }
+    return [...datesByLocality]
+      .sort(([a], [b]) => a.code.localeCompare(b.code))
+      .flatMap(([local, dateSet]) => {
+        const dates = [...dateSet].sort();
+        const { ruleId, schedule } = local.minimumWage;
+        const unconfirmed = dates.filter(
+          (d) => d > local.ratesKnownThrough || minimumWageOn(local.minimumWage, d) === undefined,
+        );
+        const entries: Omit<AuditEntry, 'sequence'>[] = [
+          {
+            ruleId,
+            category: 'POLICY_DECISION',
+            explanation: `Work in ${local.name} is held to its local minimum wage where that is above the ${policy.jurisdiction.id} rate.`,
+            metadata: { localityCode: local.code, dates },
+          },
+        ];
+        if (unconfirmed.length > 0) {
+          entries.push({
+            ruleId: `${ruleId}_UNCONFIRMED`,
+            category: 'POLICY_DECISION',
+            explanation: `The ${local.name} minimum wage is only loaded for ${schedule[0]!.effectiveDate} to ${local.ratesKnownThrough}. Check the rate by hand for ${unconfirmed.join(', ')}.`,
+            metadata: { localityCode: local.code, dates: unconfirmed },
+          });
+        }
+        return entries;
+      });
   }
 
   /**
@@ -251,6 +293,7 @@ export class PayrollEngine {
     const ledgerEntries: PayLedgerEntry[] = [];
     const rawAuditEntries: Omit<AuditEntry, 'sequence'>[] = [
       ...classification.auditEntries,
+      ...this.localityAuditEntries(classification.slices, timecard, policy),
       ...holidayResolution.auditEntries,
     ];
 

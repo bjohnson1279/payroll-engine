@@ -3,8 +3,10 @@ import {
   createPolicyRuleSet,
   DomainValidationError,
   JURISDICTION_PRESETS,
+  LOCAL_MINIMUM_WAGES,
   Money,
   PayrollEngine,
+  resolveLocalWageRules,
   Timecard,
   WorkInterval,
   type AdditionalEarning,
@@ -18,6 +20,7 @@ import {
   type CategoryTotal,
   type HolidayPolicyConfig,
   type JurisdictionPolicy,
+  type LocalMinimumWage,
   type MoneyJSON,
   type PayLedger,
   type PayStatement,
@@ -33,10 +36,10 @@ export const ENGINE_VERSION = '1.0.0';
 
 export const RULE_VERSIONS: Readonly<Record<string, string>> = {
   'US-FLSA': '2026.7',
-  'US-CA': '2026.7',
+  'US-CA': '2026.8',
   'US-NV': '2026.7',
   'US-AK': '2026.7',
-  'US-CO': '2026.7',
+  'US-CO': '2026.8',
   PR: '2026.7',
 };
 
@@ -63,6 +66,8 @@ export interface PayrunTimeEntryInput {
   readonly paidByOutput?: boolean;
   /** Tip credit per hour taken toward minimum wage. */
   readonly tipCreditMinor?: number;
+  /** City or county worked in, instead of the pay run's localityCode; null for none. */
+  readonly localityCode?: string | null;
 }
 
 /** Pay other than hourly wages and bonuses; see AdditionalEarning for the three shapes. */
@@ -106,6 +111,13 @@ export interface CalculatePayrunInput {
   readonly baseRateDecimal?: string;
   readonly rates?: readonly RateInput[];
   readonly jurisdictionCode: string;
+  /**
+   * City or county the work was done in, e.g. "US-CA-SAN-FRANCISCO". Its minimum wage applies
+   * where higher. Entries may name their own.
+   */
+  readonly localityCode?: string;
+  /** Total number of employees, needed where a local minimum wage depends on employer size. */
+  readonly employerSize?: number;
   readonly policyOverrides?: StateLocalOverrideHooks;
   readonly workweek?: Partial<WorkweekConfig>;
   readonly holiday?: Partial<HolidayPolicyConfig>;
@@ -244,6 +256,7 @@ export interface RuleCatalogEntry {
   readonly flatSumBonusOvertime?: JurisdictionPolicy['flatSumBonusOvertime'];
   readonly shiftPremiums?: JurisdictionPolicy['shiftPremiums'];
   readonly tipCredit?: JurisdictionPolicy['tipCredit'];
+  readonly localMinimumWages: readonly LocalMinimumWage[];
 }
 
 function serializeWorkweekHours(w: WorkweekHours): SerializableWorkweekHours {
@@ -318,6 +331,7 @@ export class CalculatePayrunUseCase {
       flatSumBonusOvertime: preset.flatSumBonusOvertime,
       shiftPremiums: preset.shiftPremiums,
       tipCredit: preset.tipCredit,
+      localMinimumWages: Object.values(LOCAL_MINIMUM_WAGES).filter((l) => l.jurisdictionId === preset.id),
     }));
   }
 
@@ -339,6 +353,12 @@ export class CalculatePayrunUseCase {
     const roundingMode = input.roundingMode ?? 'HALF_EVEN';
     const hourlyRate = this.resolveHourlyRate(input, currency, roundingMode);
 
+    const localityCodes = new Set(
+      [input, ...input.entries, ...(input.priorPeriodEntries ?? [])]
+        .map((source) => source.localityCode)
+        .filter((code) => code !== undefined && code !== null),
+    );
+
     const policy = createPolicyRuleSet({
       jurisdiction: baseJurisdiction,
       workweek: {
@@ -349,6 +369,18 @@ export class CalculatePayrunUseCase {
       roundingMode,
       currency,
       overrides: input.policyOverrides,
+      localWages:
+        localityCodes.size > 0
+          ? {
+              defaultCode: input.localityCode,
+              byCode: new Map(
+                [...localityCodes].map((code) => [
+                  code,
+                  resolveLocalWageRules(code, baseJurisdiction.id, input.employerSize),
+                ]),
+              ),
+            }
+          : undefined,
     });
 
     const rateByCode = new Map<string, number>();
@@ -420,6 +452,7 @@ export class CalculatePayrunUseCase {
         hourlyRateMinor,
         paidByOutput: entry.paidByOutput,
         tipCreditMinor: entry.tipCreditMinor,
+        localityCode: entry.localityCode,
       });
     };
 

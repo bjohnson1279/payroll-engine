@@ -153,6 +153,57 @@ describe('2027 minimum wage rates', () => {
   });
 });
 
+describe('2027 minimum wage rates', () => {
+  it.each([
+    // [jurisdiction, date, hourly minor units in effect]
+    ['US-FLSA', '2026-12-31', 725],
+    ['US-FLSA', '2027-01-01', 725],
+    ['US-CA', '2026-12-31', 1690],
+    ['US-CA', '2027-01-01', 1740],
+    ['US-NV', '2026-12-31', 1200],
+    ['US-NV', '2027-01-01', 1200],
+    ['US-AK', '2027-01-01', 1400],
+    ['US-AK', '2027-06-30', 1400],
+    ['US-AK', '2027-07-01', 1500],
+    ['US-CO', '2026-12-31', 1516],
+    ['US-CO', '2027-01-01', 1571],
+    ['PR', '2026-12-31', 1050],
+    ['PR', '2027-01-01', 1050],
+  ])('%s on %s is %i', (code, date, expected) => {
+    expect(PayrollEngine.minimumWageOn(JURISDICTION_PRESETS[code]!.minimumWage!, date)).toBe(expected);
+  });
+
+  const newYear = {
+    ...base,
+    payPeriod: { startDate: '2026-12-28', endDate: '2027-01-03' },
+    timezone: 'America/Los_Angeles',
+    jurisdictionCode: 'US-CA',
+  };
+
+  it('applies the new CA rate only to the hours after midnight on New Year\'s Eve', () => {
+    // 20:00 Dec 31 -> 04:00 Jan 1 PST at the 2026 rate
+    expect(() =>
+      uc.execute({
+        ...newYear,
+        baseRateMinor: 1690,
+        entries: [entry('nye', '2027-01-01T04:00:00Z', '2027-01-01T12:00:00Z')],
+      }),
+    ).toThrow(/on 2027-01-01 is paid \$16\.90\/hr, below the US-CA minimum wage of \$17\.40/);
+  });
+
+  it('pays a shift across New Year\'s Eve when it is entered in two parts with each year\'s rate', () => {
+    const out = uc.execute({
+      ...newYear,
+      baseRateMinor: 1690,
+      entries: [
+        entry('nye-2026', '2027-01-01T04:00:00Z', '2027-01-01T08:00:00Z'),
+        { ...entry('nye-2027', '2027-01-01T08:00:00Z', '2027-01-01T12:00:00Z'), rateMinor: 1740 },
+      ],
+    });
+    expect(out.grossPay.minorUnits).toBe(4 * 1690 + 4 * 1740);
+  });
+});
+
 describe('Overlapping paid time', () => {
   it('rejects PTO that overlaps worked time instead of paying both', () => {
     expect(() =>

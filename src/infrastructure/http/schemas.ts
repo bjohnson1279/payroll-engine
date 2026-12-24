@@ -654,7 +654,10 @@ export const RuleCatalogEntrySchema = z.object({
   weeklyOvertimeRuleId: z.string(),
   consecutiveDayRule: ConsecutiveDayRuleSchema.optional(),
   consecutiveHoursRule: ConsecutiveHoursRuleSchema.optional(),
-  minimumWage: MinimumWageRuleSchema.optional(),
+  minimumWage: MinimumWageRuleSchema.extend({
+    ratesKnownThrough: z.string().optional().describe('Last date the schedule was confirmed for.'),
+    source: z.string().optional(),
+  }).optional(),
   flatSumBonusOvertime: FlatSumBonusOvertimeSchema.optional(),
   shiftPremiums: ShiftPremiumRulesSchema.optional(),
   tipCredit: TipCreditRuleSchema.optional(),

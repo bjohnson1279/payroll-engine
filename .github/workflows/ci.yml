@@ -7,6 +7,9 @@ on:
   pull_request:
     branches:
       - main
+  # Mondays: the rate currency test depends on today's date (docs/wage-rate-check.md).
+  schedule:
+    - cron: '23 14 * * 1'
 
 permissions:
   contents: read

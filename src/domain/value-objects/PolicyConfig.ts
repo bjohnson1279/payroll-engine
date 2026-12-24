@@ -29,6 +29,10 @@ export interface MinimumWageRule {
   readonly schedule: readonly MinimumWageStep[];
   readonly ruleId: string;
   readonly description?: string;
+  /** Last date the schedule was confirmed for. Set on every preset; see loadedRates(). */
+  readonly ratesKnownThrough?: string;
+  /** Official page the schedule was read from. */
+  readonly source?: string;
 }
 
 /**

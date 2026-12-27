@@ -93,7 +93,7 @@ sam deploy --guided   # asks for ApiKeys, and optionally DatabaseUrl, RedisUrl a
 
 ### Import as a module
 
-The package is not on npm. Install it from the repository, or from a tarball made with `npm pack`. It is ESM only and needs Node 22.12 or later.
+The package is not on npm. Install it from the repository, or from a tarball made with `npm pack`. It is ESM only and needs Node 24.12 or later.
 
 ```bash
 npm install github:bjohnson1279/payroll-engine

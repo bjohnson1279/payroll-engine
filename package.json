@@ -4,7 +4,7 @@
   "description": "Deterministic, auditable hourly payroll and overtime calculation engine using DDD and data-driven jurisdiction policies.",
   "type": "module",
   "engines": {
-    "node": ">=22.12"
+    "node": ">=24.0.0"
   },
   "files": [
     "dist/src",

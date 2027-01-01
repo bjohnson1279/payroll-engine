@@ -58,7 +58,10 @@ export function validateAdditionalEarning(earning: AdditionalEarning): void {
     if (hourly!.minorUnits <= 0) fail('hourly rate must be positive');
     if (new Set(entryIds).size !== entryIds!.length) fail('lists the same entry twice');
   } else {
-    if (amount === undefined) return fail('must give an amount, or an hourly rate with entryIds');
+    if (amount === undefined) {
+      fail('must give an amount, or an hourly rate with entryIds');
+      return;
+    }
     if (amount.minorUnits <= 0) fail('amount must be positive');
     if ((earnedOn === undefined) === (weeks === undefined)) {
       fail('must give either earnedOn or earnedWorkweekKeys with paidOn');

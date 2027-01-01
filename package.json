@@ -37,7 +37,9 @@
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/src/infrastructure/http/start.js",
     "typecheck": "tsc --noEmit",
+    "lint": "biome lint",
     "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
     "test:watch": "vitest",
     "cli": "tsx src/infrastructure/cli.ts",
     "keys:create": "tsx src/infrastructure/apiKeyCli.ts",
@@ -63,7 +65,9 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@biomejs/biome": "^2.6.12",
     "@types/node": "^26.6.12",
+    "@vitest/coverage-v8": "^5.1.2",
     "tsx": "^4.19.2",
     "typescript": "^7.1.2",
     "vitest": "^5.1.2"

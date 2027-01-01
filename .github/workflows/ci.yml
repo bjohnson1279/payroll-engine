@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   ci:
-    uses: bjohnson1279/ci-workflows/.github/workflows/node-ci.yml@feat/redis-dynamodb-checks
+    uses: bjohnson1279/ci-workflows/.github/workflows/node-ci.yml@v1
     with:
       postgres: true
       postgres-version: "17"
